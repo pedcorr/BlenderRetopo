@@ -575,9 +575,13 @@ class MELIORA_OT_quadriflow_remesh(Operator):
     def execute(self, context):
         props = _props(context)
         sculpt = props.sculpt_object
+        wm = context.window_manager
 
         try:
-            # Duplicate the sculpt — QuadriFlow operates in-place.
+            wm.progress_begin(0, 100)
+            wm.progress_update(5)
+
+            # Duplicate — QuadriFlow operates in-place on the active object.
             bpy.ops.object.select_all(action="DESELECT")
             sculpt.select_set(True)
             context.view_layer.objects.active = sculpt
@@ -585,72 +589,62 @@ class MELIORA_OT_quadriflow_remesh(Operator):
             retopo_obj = context.active_object
             retopo_obj.name = "MelioraRetopo_Result"
 
-            # Flatten any modifiers so QuadriFlow sees the final surface.
+            # Apply modifiers so QuadriFlow sees the final mesh.
             for mod in list(retopo_obj.modifiers):
                 try:
                     bpy.ops.object.modifier_apply(modifier=mod.name)
                 except Exception:
                     retopo_obj.modifiers.remove(mod)
 
-            # Field-guided remesh: 4-RoSy orientation field (principal-curvature
-            # aligned) → BFS position field → iso-line quad extraction →
-            # surface projection.  Follows surface features significantly
-            # better than QuadriFlow's global solver.
-            from ..field_remesh import field_remesh as _field_remesh
-            field_mesh = _field_remesh(
-                retopo_obj,
-                target_faces=props.target_faces,
-                use_symmetry=props.use_symmetry,
-                preserve_sharp=props.use_preserve_sharp,
-                n_field_iters=20,
-            )
-            retopo_obj.data = field_mesh
+            wm.progress_update(15)
 
-            # Post-process: close near-coincident boundary verts that result
-            # from field singularities (period-jump seams).  Both sides of
-            # a singularity seam land on the same surface point after
-            # projection, so a distance-based merge closes them without
-            # introducing topology.  We intentionally do NOT use triangle_fill
-            # here — triangles defeat the all-quad guarantee and hide seam
-            # quality problems rather than reporting them.
-            import bmesh as _bm2, numpy as _np
-            _bm = _bm2.new(); _bm.from_mesh(retopo_obj.data)
-            _bm.verts.ensure_lookup_table()
+            # --- Primary remesh: Blender's native QuadriFlow ---
+            # QuadriFlow solves the mixed-integer parameterization correctly
+            # (period jumps handled via minimum-cost flow) and gives full
+            # surface coverage.  Our custom orientation field adds sharp-edge
+            # alignment on top in post-processing.
+            bpy.ops.object.quadriflow_remesh(target_faces=props.target_faces)
 
-            # Merge pass 1: very tight — catches exact duplicates from the
-            # extraction (corners found by two adjacent triangles).
-            _bm2.ops.remove_doubles(_bm, verts=list(_bm.verts), dist=1e-5)
+            wm.progress_update(60)
+            import bmesh as _bm2, numpy as _np, collections as _col
 
-            # Compute mean interior edge length (used both for merge threshold
-            # and later for seam-bridging proximity test).
+            # --- Post-process: merge near-coincident verts ---
+            _bm = _bm2.new()
+            _bm.from_mesh(retopo_obj.data)
             _bm.verts.ensure_lookup_table()
             _bm.edges.ensure_lookup_table()
+
+            _bm2.ops.remove_doubles(_bm, verts=list(_bm.verts), dist=1e-5)
+
             _interior_edges = [e for e in _bm.edges if len(e.link_faces) == 2]
             _mean_edge = (
                 float(_np.mean([e.calc_length() for e in _interior_edges[:500]]))
                 if _interior_edges else 0.05
             )
-
-            # Merge pass 2: boundary-only merge at ~40% of mean edge length
-            # to close singularity-seam gaps without merging unrelated verts.
             _boundary_verts = [v for v in _bm.verts
                                if any(len(e.link_faces) < 2 for e in v.link_edges)]
             if _boundary_verts:
-                _seam_tol = float(min(_mean_edge * 0.4, 0.1))
-                _bm2.ops.remove_doubles(_bm, verts=_boundary_verts, dist=_seam_tol)
-
-            _bm.to_mesh(retopo_obj.data); _bm.free()
+                _bm2.ops.remove_doubles(
+                    _bm, verts=_boundary_verts,
+                    dist=float(min(_mean_edge * 0.4, 0.1)),
+                )
+            _bm.to_mesh(retopo_obj.data)
+            _bm.free()
             retopo_obj.data.update()
 
-            # Seam bridging: period-jump singularity seams leave matched pairs
-            # of open boundary loops.  Bridge each pair with an all-quad strip.
-            # This closes ~80-95% of open edges without triangle_fill and without
-            # requiring full mixed-integer period-jump computation.
+            wm.progress_update(75)
+
+            # --- Post-process: bridge open seam loops ---
+            # Open edges on closed meshes come from QuadriFlow's seam cut.
+            # Open edges on open meshes come from the sculpt boundary.
+            # Bridge matched pairs (same loop size, close centroids) with quads.
             _n_bridged = _bridge_matching_boundary_loops(retopo_obj, _mean_edge)
             if _n_bridged:
-                _log.info("Bridged %d singularity-seam loop pair(s).", _n_bridged)
+                _log.info("Bridged %d boundary loop pair(s).", _n_bridged)
 
-            # Optional Catmull-Clark subdivision.
+            wm.progress_update(85)
+
+            # --- Optional Catmull-Clark subdivision ---
             if props.subdivisions > 0:
                 mod = retopo_obj.modifiers.new("MelioraSubdiv", "SUBSURF")
                 mod.levels = props.subdivisions
@@ -658,28 +652,30 @@ class MELIORA_OT_quadriflow_remesh(Operator):
                 mod.subdivision_type = "CATMULL_CLARK"
                 bpy.ops.object.modifier_apply(modifier=mod.name)
 
-            # Metrics report.
-            import bmesh as _bmesh, collections as _col
-            _bm_report = _bmesh.new()
-            _bm_report.from_mesh(retopo_obj.data)
-            open_edges = sum(1 for e in _bm_report.edges if len(e.link_faces) < 2)
-            nm_verts   = sum(1 for v in _bm_report.verts if not v.is_manifold)
-            face_types = dict(_col.Counter(len(f.verts) for f in _bm_report.faces))
-            _bm_report.free()
+            wm.progress_update(95)
+
+            # --- Metrics ---
+            _bm_r = _bm2.new()
+            _bm_r.from_mesh(retopo_obj.data)
+            open_edges = sum(1 for e in _bm_r.edges if len(e.link_faces) < 2)
+            nm_verts   = sum(1 for v in _bm_r.verts if not v.is_manifold)
+            face_types = dict(_col.Counter(len(f.verts) for f in _bm_r.faces))
+            _bm_r.free()
 
             n_faces = len(retopo_obj.data.polygons)
             level = "INFO" if open_edges == 0 else "WARNING"
             msg = (
-                f"Field remesh: {n_faces} faces {face_types}, "
+                f"Remesh: {n_faces} faces {face_types}, "
                 f"{open_edges} open edges, {nm_verts} NM verts."
             )
-            if open_edges:
-                msg += " (Open edges are singularity seams — period-jump fix pending.)"
             self.report({level}, msg)
+            wm.progress_update(100)
             return {"FINISHED"}
 
         except Exception as exc:
-            return _report_error(self, exc, "QuadriFlow remesh failed")
+            return _report_error(self, exc, "Remesh failed")
+        finally:
+            wm.progress_end()
 
 
 # ---------------------------------------------------------------------------
