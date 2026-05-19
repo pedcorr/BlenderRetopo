@@ -1,0 +1,18 @@
+{
+  "id": "8_to_8",
+  "category": "patches/transition",
+  "inlet": {
+    "boundary": "BOUND_inlet",
+    "edge_count": 8
+  },
+  "outlet": {
+    "boundary": "BOUND_outlet",
+    "edge_count": 8
+  },
+  "directional": false,
+  "joint": false,
+  "tags": [
+    "transition",
+    "identity"
+  ]
+}

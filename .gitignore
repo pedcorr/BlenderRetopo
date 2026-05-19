@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+meliora_retopo/logs/
+*.log
+.venv/

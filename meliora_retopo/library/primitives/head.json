@@ -1,0 +1,13 @@
+{
+  "id": "head",
+  "category": "primitives",
+  "primitive_type": "sphere",
+  "topology_intent": "organic",
+  "tags": ["head", "skull", "sphere", "named"],
+  "poly_count": 64,
+  "expected_ratios": {
+    "length_to_width": 1.1
+  },
+  "curvature_variance": "medium",
+  "stitch_targets": {}
+}

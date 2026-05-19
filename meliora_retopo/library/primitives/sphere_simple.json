@@ -1,0 +1,15 @@
+{
+  "id": "primitives/sphere_simple",
+  "category": "primitives",
+  "primitive_type": "sphere",
+  "topology_intent": "organic",
+  "tags": [
+    "primitive",
+    "sphere"
+  ],
+  "poly_count": 64,
+  "expected_ratios": {
+    "length_to_width": 1.0
+  },
+  "curvature_variance": "medium"
+}

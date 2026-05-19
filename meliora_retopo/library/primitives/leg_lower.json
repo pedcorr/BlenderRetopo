@@ -1,0 +1,24 @@
+{
+  "id": "leg_lower",
+  "category": "primitives",
+  "primitive_type": "cylinder",
+  "topology_intent": "organic",
+  "tags": ["limb", "leg", "shin", "cylinder", "named"],
+  "poly_count": 8,
+  "boundaries": {
+    "top": "BOUND_top",
+    "bottom": "BOUND_bottom"
+  },
+  "boundary_edge_counts": {
+    "BOUND_top": 8,
+    "BOUND_bottom": 8
+  },
+  "expected_ratios": {
+    "length_to_width": 2.3
+  },
+  "curvature_variance": "low",
+  "stitch_targets": {
+    "top": ["leg_upper"],
+    "bottom": ["foot"]
+  }
+}

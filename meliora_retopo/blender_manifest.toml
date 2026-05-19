@@ -1,0 +1,25 @@
+schema_version = "1.0.0"
+
+id = "meliora_retopo"
+version = "2.0.0"
+name = "Meliora Retopo"
+tagline = "Hybrid semantic + field automatic retopology from sculpts"
+maintainer = "Meliora Group <support@meliora.example>"
+type = "add-on"
+
+# 4.2.0 is the first version with the Extensions system. The addon
+# also runs on 4.0–4.1 via the legacy "Install from Disk" path, which
+# falls back to the bl_info dict in __init__.py.
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-2.0-or-later"]
+tags = ["Mesh"]
+website = ""
+copyright = ["2026 Meliora Group"]
+
+# No bundled wheels — the only external dependency is numpy, which
+# Blender bundles. If you later add a wheel-only dep, declare it here:
+# wheels = ["./wheels/somepkg-1.0-py3-none-any.whl"]
+
+[permissions]
+files = "Read template .blend and .json files from the configured library directory."

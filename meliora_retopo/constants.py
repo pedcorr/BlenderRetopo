@@ -1,0 +1,91 @@
+"""Centralized thresholds, enums, and defaults for the Meliora Retopo pipeline.
+
+Every magic number used by the algorithm lives here so that tuning is a
+single-file operation and nothing inside the pipeline silently depends on
+hard-coded values that drift across modules.
+"""
+
+from __future__ import annotations
+
+# ---------------------------------------------------------------------------
+# Addon identity
+# ---------------------------------------------------------------------------
+ADDON_NAME = "meliora_retopo"
+ADDON_VERSION = (2, 0, 0)
+PIPELINE_DATA_KEY = "meliora_pipeline_data"
+
+# ---------------------------------------------------------------------------
+# Curvature thresholds
+# ---------------------------------------------------------------------------
+CURVATURE_LOW_THRESHOLD = 0.15
+CURVATURE_HIGH_THRESHOLD = 0.35
+HARD_SURFACE_CV_MAX = 0.05
+HARD_SURFACE_TV_MAX = 0.05
+
+# ---------------------------------------------------------------------------
+# Shape classification
+# ---------------------------------------------------------------------------
+LENGTH_TO_WIDTH_LIMB = 2.5
+LENGTH_TO_WIDTH_BOXY = 1.5
+ROUNDNESS_SPHERE = 0.75
+ROUNDNESS_CYLINDER = 0.65
+TAPER_CONE = 0.35
+THICKNESS_VARIANCE_TORUS = 0.6
+
+# ---------------------------------------------------------------------------
+# Pose confidence (eigenvalue ratio of principal components)
+# ---------------------------------------------------------------------------
+POSE_CONFIDENCE_HIGH = 3.0
+POSE_CONFIDENCE_MEDIUM = 1.5
+
+# ---------------------------------------------------------------------------
+# Medial axis
+# ---------------------------------------------------------------------------
+MEDIAL_AXIS_SLICES = 20
+BEND_POINT_THRESHOLD = 0.3  # radians
+
+# ---------------------------------------------------------------------------
+# Coverage scanning
+# ---------------------------------------------------------------------------
+FIBONACCI_BASE_POSITIONS = 26
+BLIND_SPOT_MIN_DIST_RATIO = 0.2
+SCANNER_VISIBILITY_DOT = 0.1
+SCANNER_RADIUS_MULTIPLIER = 1.5
+
+# ---------------------------------------------------------------------------
+# Library matching
+# ---------------------------------------------------------------------------
+GEOMETRY_MATCH_THRESHOLD = 15.0          # minimum score to accept a geometry match
+GEOMETRY_MATCH_MEDIUM_CONFIDENCE = 35.0  # score above which match is "medium" (not flagged)
+
+# ---------------------------------------------------------------------------
+# Hard surface
+# ---------------------------------------------------------------------------
+SHARP_EDGE_ANGLE = 1.2  # radians (~70 degrees)
+
+# ---------------------------------------------------------------------------
+# Finalize
+# ---------------------------------------------------------------------------
+SHRINKWRAP_OFFSET = 0.005   # offset must be > MERGE_DISTANCE so adjacent templates
+MERGE_DISTANCE    = 0.002   # don't accidentally merge at the seam closure threshold
+# Cap rings larger than this radius suggest the template covers the whole body
+# rather than one part.  Skip cap placement in that case to avoid large planes.
+MAX_CAP_RING_RADIUS = 1.5
+
+# ---------------------------------------------------------------------------
+# Field algorithms
+# ---------------------------------------------------------------------------
+FIELD_MIN_CONSTRAINTS = 2
+CROSS_FIELD_DIST_POWER = 2.0
+EPSILON = 1e-6
+
+# ---------------------------------------------------------------------------
+# Security limits — caps on user-supplied data to prevent resource exhaustion
+# ---------------------------------------------------------------------------
+MAX_LIBRARY_FILES = 4096
+MAX_DESCRIPTOR_BYTES = 64 * 1024          # 64 KiB per .json descriptor
+MAX_BLEND_PATH_DEPTH = 12                 # max directory depth under library root
+MAX_PIPELINE_SAMPLES = 5_000_000          # face-sample hard ceiling
+MAX_PART_NAME_LENGTH = 128
+ALLOWED_DESCRIPTOR_EXT = ".json"
+ALLOWED_BLEND_EXT = ".blend"

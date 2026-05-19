@@ -1,0 +1,15 @@
+{
+  "id": "stump_cap_8",
+  "category": "patches/caps",
+  "inlet": {
+    "boundary": "BOUND_inlet",
+    "edge_count": 8
+  },
+  "outlet": null,
+  "directional": false,
+  "joint": false,
+  "tags": [
+    "cap",
+    "terminal"
+  ]
+}
