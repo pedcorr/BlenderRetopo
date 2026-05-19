@@ -1,0 +1,20 @@
+{
+  "id": "patches/mouth/mouth_loop_8",
+  "category": "patches/mouth",
+  "inlet": {
+    "boundary": "BOUND_inlet",
+    "edge_count": 8
+  },
+  "outlet": {
+    "boundary": "BOUND_inner",
+    "edge_count": 8
+  },
+  "directional": false,
+  "joint": false,
+  "tags": [
+    "mouth",
+    "lips",
+    "radial",
+    "facial"
+  ]
+}

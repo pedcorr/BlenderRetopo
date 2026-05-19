@@ -316,6 +316,112 @@ def patch_pole_5() -> None:
     print(f"NOTE: {patch_id} requires manual cleanup at the central pole.")
 
 
+def patch_eye_loop_8() -> None:
+    """Radial eye-socket patch: 8-edge outer inlet → 2 concentric rings → 8-edge inner socket opening."""
+    patch_id = "eye_loop_8"
+    _clear_scene()
+    bm = bmesh.new()
+    outer  = _ring_verts(bm, 8, 0.00, radius=0.50)
+    middle = _ring_verts(bm, 8, 0.06, radius=0.32)
+    inner  = _ring_verts(bm, 8, 0.10, radius=0.15)
+    for i in range(8):
+        nxt = (i + 1) % 8
+        bm.faces.new([outer[i], outer[nxt], middle[nxt], middle[i]])
+    for i in range(8):
+        nxt = (i + 1) % 8
+        bm.faces.new([middle[i], middle[nxt], inner[nxt], inner[i]])
+    mesh = bpy.data.meshes.new(patch_id)
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(patch_id, mesh)
+    bpy.context.collection.objects.link(obj)
+    bpy.context.view_layer.objects.active = obj
+    _add_vertex_group(obj, "BOUND_inlet", list(range(8)))
+    _add_vertex_group(obj, "BOUND_inner", list(range(16, 24)))
+    _write_patch(
+        os.path.join("patches", "eyes"), patch_id, obj,
+        {
+            "id": "patches/eyes/eye_loop_8", "category": "patches/eyes",
+            "inlet":  {"boundary": "BOUND_inlet", "edge_count": 8},
+            "outlet": {"boundary": "BOUND_inner", "edge_count": 8},
+            "directional": False, "joint": False,
+            "tags": ["eye", "socket", "radial", "facial"],
+        },
+    )
+
+
+def patch_mouth_loop_8() -> None:
+    """Radial mouth patch: 8-edge elliptical outer inlet → 2 rings → 8-edge inner lip opening."""
+    patch_id = "mouth_loop_8"
+    _clear_scene()
+    bm = bmesh.new()
+    outer_m, middle_m, inner_m = [], [], []
+    for i in range(8):
+        a = 2 * math.pi * i / 8
+        ca, sa = math.cos(a), math.sin(a)
+        outer_m .append(bm.verts.new(Vector((ca * 0.50, sa * 0.30, 0.00))))
+        middle_m.append(bm.verts.new(Vector((ca * 0.32, sa * 0.20, 0.04))))
+        inner_m .append(bm.verts.new(Vector((ca * 0.16, sa * 0.10, 0.07))))
+    for i in range(8):
+        nxt = (i + 1) % 8
+        bm.faces.new([outer_m[i], outer_m[nxt], middle_m[nxt], middle_m[i]])
+    for i in range(8):
+        nxt = (i + 1) % 8
+        bm.faces.new([middle_m[i], middle_m[nxt], inner_m[nxt], inner_m[i]])
+    mesh = bpy.data.meshes.new(patch_id)
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(patch_id, mesh)
+    bpy.context.collection.objects.link(obj)
+    bpy.context.view_layer.objects.active = obj
+    _add_vertex_group(obj, "BOUND_inlet", list(range(8)))
+    _add_vertex_group(obj, "BOUND_inner", list(range(16, 24)))
+    _write_patch(
+        os.path.join("patches", "mouth"), patch_id, obj,
+        {
+            "id": "patches/mouth/mouth_loop_8", "category": "patches/mouth",
+            "inlet":  {"boundary": "BOUND_inlet", "edge_count": 8},
+            "outlet": {"boundary": "BOUND_inner", "edge_count": 8},
+            "directional": False, "joint": False,
+            "tags": ["mouth", "lips", "radial", "facial"],
+        },
+    )
+
+
+def patch_stump_cap_4() -> None:
+    """4-edge cap for finger-tip and narrow limb-end boundaries."""
+    patch_id = "stump_cap_4"
+    _clear_scene()
+    bm = bmesh.new()
+    ring  = _ring_verts(bm, 4, 0.00, radius=0.30)
+    inner = _ring_verts(bm, 4, 0.08, radius=0.10)
+    pole  = bm.verts.new(Vector((0.0, 0.0, 0.12)))
+    for i in range(4):
+        nxt = (i + 1) % 4
+        bm.faces.new([ring[i], ring[nxt], inner[nxt], inner[i]])
+    for i in range(4):
+        nxt = (i + 1) % 4
+        bm.faces.new([inner[i], inner[nxt], pole])
+    mesh = bpy.data.meshes.new(patch_id)
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(patch_id, mesh)
+    bpy.context.collection.objects.link(obj)
+    bpy.context.view_layer.objects.active = obj
+    _add_vertex_group(obj, "BOUND_inlet", list(range(4)))
+    _add_vertex_group(obj, "LM_pole", [8])
+    _write_patch(
+        os.path.join("patches", "caps"), patch_id, obj,
+        {
+            "id": patch_id, "category": "patches/caps",
+            "inlet": {"boundary": "BOUND_inlet", "edge_count": 4},
+            "outlet": None,
+            "directional": False, "joint": False,
+            "tags": ["cap", "finger", "terminal"],
+        },
+    )
+
+
 def patch_flat_grid() -> None:
     patch_id = "flat_grid"
     _clear_scene()
@@ -366,8 +472,11 @@ PATCHES = (
     patch_8_to_12,
     patch_12_to_8,
     patch_stump_cap_8,
+    patch_stump_cap_4,
     patch_finger_tip,
     patch_pole_5,
+    patch_eye_loop_8,
+    patch_mouth_loop_8,
     patch_flat_grid,
 )
 

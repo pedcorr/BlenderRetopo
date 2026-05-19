@@ -23,12 +23,15 @@ from .. import (
     coverage,
     deformer,
     library as library_mod,
+    loop_finder,
     manifest as manifest_mod,
     normalize,
+    patch_injector,
     patch_solver,
     pipeline_state,
     sampler,
     seam,
+    semantic_detector,
     stitcher,
 )
 from ..logging_setup import get_logger
@@ -679,12 +682,107 @@ class MELIORA_OT_quadriflow_remesh(Operator):
 
 
 # ---------------------------------------------------------------------------
+# meliora.inject_semantic_patches
+# ---------------------------------------------------------------------------
+
+
+class MELIORA_OT_inject_semantic_patches(Operator):
+    """Detect semantic boundaries and inject topology patches into the QuadriFlow result.
+
+    Runs on the active MelioraRetopo_Result mesh:
+    - Detects joint rings, concavity zones, and limb caps on the sculpt.
+    - For each joint: inserts a clean deformation edge loop via bisect_plane.
+    - For each eye socket: creates a hole and appends a library patch if available.
+    - For each limb cap: appends a cap patch from the library if available.
+    """
+
+    bl_idname = "meliora.inject_semantic_patches"
+    bl_label = "Inject Patches"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        props = context.scene.meliora_retopo
+        retopo = bpy.data.objects.get("MelioraRetopo_Result")
+        return (
+            props.sculpt_object is not None
+            and props.sculpt_object.type == "MESH"
+            and retopo is not None
+        )
+
+    def execute(self, context):
+        import bmesh as _bm
+
+        props = _props(context)
+        sculpt = props.sculpt_object
+        retopo_obj = bpy.data.objects.get("MelioraRetopo_Result")
+        if retopo_obj is None:
+            self.report({"ERROR"}, "MelioraRetopo_Result not found — run Remesh first.")
+            return {"CANCELLED"}
+
+        runtime = _get_runtime(context.scene)
+        library = runtime.get("library") or {}
+        if not library:
+            try:
+                library = library_mod.load_library(props.library_path)
+                runtime["library"] = library
+            except Exception:
+                library = {}
+        sandbox_root = library_mod.library_sandbox_root(library) if library else ""
+
+        wm = context.window_manager
+        try:
+            wm.progress_begin(0, 100)
+            wm.progress_update(10)
+
+            zones = semantic_detector.detect_semantic_zones(sculpt)
+            if not zones:
+                self.report({"WARNING"}, "No semantic zones detected on sculpt.")
+                return {"FINISHED"}
+
+            wm.progress_update(30)
+            mw_inv = retopo_obj.matrix_world.inverted()
+            n_injected = 0
+
+            for i, zone in enumerate(zones):
+                wm.progress_update(30 + int(65 * (i / len(zones))))
+
+                # Re-build bmesh for loop detection after each mutation
+                bm = _bm.new()
+                bm.from_mesh(retopo_obj.data)
+                bm.edges.ensure_lookup_table()
+                bm.verts.ensure_lookup_table()
+                loop = loop_finder.find_loop_at_zone(bm, zone, mw_inv)
+                bm.free()
+
+                ok = patch_injector.inject_at_zone(
+                    retopo_obj, zone, loop, library, sandbox_root, sculpt
+                )
+                if ok:
+                    n_injected += 1
+
+            wm.progress_update(100)
+            msg = f"Injected at {n_injected}/{len(zones)} zones."
+            level = "INFO" if n_injected > 0 else "WARNING"
+            self.report({level}, msg)
+            return {"FINISHED"}
+
+        except SecurityError as exc:
+            return _report_error(self, exc, "Security error during injection")
+        except Exception as exc:
+            return _report_error(self, exc, "Patch injection failed")
+        finally:
+            wm.progress_end()
+
+
+# ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
 
 
 _CLASSES = (
     MELIORA_OT_quadriflow_remesh,
+    MELIORA_OT_inject_semantic_patches,
     MELIORA_OT_analyze_mesh,
     MELIORA_OT_build_retopo,
     MELIORA_OT_finalize,

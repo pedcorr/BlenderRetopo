@@ -1,0 +1,20 @@
+{
+  "id": "patches/eyes/eye_loop_8",
+  "category": "patches/eyes",
+  "inlet": {
+    "boundary": "BOUND_inlet",
+    "edge_count": 8
+  },
+  "outlet": {
+    "boundary": "BOUND_inner",
+    "edge_count": 8
+  },
+  "directional": false,
+  "joint": false,
+  "tags": [
+    "eye",
+    "socket",
+    "radial",
+    "facial"
+  ]
+}

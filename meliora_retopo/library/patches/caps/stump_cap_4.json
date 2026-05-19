@@ -1,0 +1,16 @@
+{
+  "id": "stump_cap_4",
+  "category": "patches/caps",
+  "inlet": {
+    "boundary": "BOUND_inlet",
+    "edge_count": 4
+  },
+  "outlet": null,
+  "directional": false,
+  "joint": false,
+  "tags": [
+    "cap",
+    "finger",
+    "terminal"
+  ]
+}
