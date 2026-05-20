@@ -2,11 +2,10 @@
 
 Three injection strategies, one per zone_type:
 
-  joint      → bmesh.ops.bisect_plane inserts a clean ring of new vertices
-               and edges exactly at the joint plane.  Both sides of the mesh
-               are preserved; only the new loop is added.  This gives the
-               deformation rig a clean crease ring at every joint without
-               any patch placement from the library.
+  joint      → edges that straddle the joint plane within ``zone.radius`` are
+               marked with ``crease_edge=1``.  No new vertices or faces are
+               added, so the mesh stays 100% quads.  The crease ring is
+               visible in the viewport and respected by Catmull-Clark subdiv.
 
   eye_socket → faces within zone.radius are deleted, leaving a clean hole.
                Boundary verts of the hole are collected before deletion so
@@ -39,74 +38,99 @@ def inject_at_zone(
     library: dict,
     sandbox_root: str,
     sculpt_obj,
+    inject_concavities: bool = False,
 ) -> bool:
     """Inject a topology patch at ``zone`` in ``retopo_obj``.
+
+    ``inject_concavities`` must be True to run eye_socket/mouth hole injection.
+    It defaults to False because concavity detection has no anatomical context —
+    on non-humanoid meshes it finds body hollows, not facial features.  Pass
+    True only when the user has vertex-group hints confirming the region.
 
     Returns True when the mesh was modified.
     """
     if zone.zone_type == "joint":
         return _inject_joint_bisect(retopo_obj, zone)
-    if zone.zone_type == "eye_socket":
-        return _inject_eye_hole(retopo_obj, zone, library, sandbox_root, sculpt_obj)
     if zone.zone_type == "limb_cap":
         return _inject_limb_cap(retopo_obj, zone, library, sandbox_root, sculpt_obj)
+    if zone.zone_type in ("eye_socket", "mouth"):
+        if not inject_concavities:
+            _log.debug(
+                "Skipping concavity injection for '%s' (inject_concavities=False).",
+                zone.label,
+            )
+            return False
+        patch_cat = "patches/mouth" if zone.zone_type == "mouth" else "patches/eyes"
+        return _inject_eye_hole(retopo_obj, zone, library, sandbox_root, sculpt_obj, patch_cat)
     _log.debug("No injection handler for zone_type '%s'.", zone.zone_type)
     return False
 
 
 # ---------------------------------------------------------------------------
-# Joint ring — bisect_plane
+# Joint ring — crease marking
 # ---------------------------------------------------------------------------
 
 def _inject_joint_bisect(retopo_obj, zone: SemanticZone) -> bool:
-    """Insert a clean deformation edge loop at the joint plane."""
+    """Mark the existing edge loop nearest the joint plane as a seam/crease.
+
+    Rather than bisecting the mesh (which creates tris and n-gons wherever the
+    cutting plane crosses a quad at an angle), we find the edges that already
+    straddle the zone plane and flag them with a crease value of 1.  This
+    preserves 100% quad topology while still giving the deformation rig a
+    topologically meaningful crease ring at every joint.
+
+    The crease is visible in the viewport as a pink ring and is respected by
+    the Catmull-Clark subdiv modifier — the standard way to harden a joint
+    boundary in Blender without adding extra edge loops.
+    """
     import bmesh  # type: ignore
     from mathutils import Vector  # type: ignore
 
     bm = bmesh.new()
     bm.from_mesh(retopo_obj.data)
-    bm.verts.ensure_lookup_table()
     bm.edges.ensure_lookup_table()
-    bm.faces.ensure_lookup_table()
+    bm.verts.ensure_lookup_table()
 
     mw_inv = retopo_obj.matrix_world.inverted()
     center_ls = mw_inv @ Vector(zone.center.tolist())
     normal_ls = mw_inv.to_3x3().transposed() @ Vector(zone.normal.tolist())
     normal_ls.normalize()
 
-    try:
-        result = bmesh.ops.bisect_plane(
-            bm,
-            geom=bm.verts[:] + bm.edges[:] + bm.faces[:],
-            dist=1e-4,
-            plane_co=center_ls,
-            plane_no=normal_ls,
-            use_snap_center=False,
-            clear_outer=False,
-            clear_inner=False,
-        )
-    except Exception as exc:
-        _log.error("bisect_plane failed for zone '%s': %s", zone.label, exc)
-        bm.free()
-        return False
+    obj_scale = retopo_obj.matrix_world.to_scale()
+    mean_scale = (abs(obj_scale.x) + abs(obj_scale.y) + abs(obj_scale.z)) / 3.0
+    radius_ls = zone.radius / max(mean_scale, 1e-6)
 
-    cut_geom = result.get("geom_cut", [])
-    # geom_cut contains a mix of BMVert and BMEdge; count each type
-    n_new_verts = sum(1 for g in cut_geom if hasattr(g, "co") and not hasattr(g, "verts"))
-    n_new_edges = sum(1 for g in cut_geom if hasattr(g, "verts") and not hasattr(g, "normal"))
+    import numpy as np
+    c = np.array(center_ls[:])
+    n = np.array(normal_ls[:])
 
-    if n_new_verts == 0 and n_new_edges == 0:
-        _log.debug("bisect_plane: no new geometry at zone '%s'.", zone.label)
+    crease_layer = bm.edges.layers.float.get("crease_edge") or \
+                   bm.edges.layers.float.new("crease_edge")
+
+    n_marked = 0
+    for edge in bm.edges:
+        v0 = np.array(edge.verts[0].co[:])
+        v1 = np.array(edge.verts[1].co[:])
+        d0 = float(np.dot(v0 - c, n))
+        d1 = float(np.dot(v1 - c, n))
+        if d0 * d1 >= 0:
+            continue  # same side — does not straddle the plane
+        t = d0 / (d0 - d1) if abs(d0 - d1) > 1e-12 else 0.5
+        crossing = v0 + t * (v1 - v0)
+        if np.linalg.norm(crossing - c) > radius_ls:
+            continue
+        edge[crease_layer] = 1.0
+        n_marked += 1
+
+    if n_marked == 0:
+        _log.debug("Joint ring '%s': no straddling edges found.", zone.label)
         bm.free()
         return False
 
     bm.to_mesh(retopo_obj.data)
     bm.free()
     retopo_obj.data.update()
-    _log.info(
-        "Joint ring at '%s': %d new verts, %d new edges.",
-        zone.label, n_new_verts, n_new_edges,
-    )
+    _log.info("Joint ring creased at '%s': %d edges marked.", zone.label, n_marked)
     return True
 
 
@@ -120,12 +144,13 @@ def _inject_eye_hole(
     library: dict,
     sandbox_root: str,
     sculpt_obj,
+    patch_category: str = "patches/eyes",
 ) -> bool:
-    """Delete eye socket faces, collect boundary ring, append and weld patch."""
+    """Delete eye socket / mouth faces, collect boundary ring, append and weld patch."""
     import bmesh  # type: ignore
     from mathutils import Vector  # type: ignore
 
-    patch_desc = _find_patch(library, "patches/eyes")
+    patch_desc = _find_patch(library, patch_category)
 
     bm = bmesh.new()
     bm.from_mesh(retopo_obj.data)
@@ -181,8 +206,8 @@ def _inject_eye_hole(
     bm.free()
     retopo_obj.data.update()
     _log.info(
-        "Eye hole at zone '%s': %d faces removed, %d boundary verts.",
-        zone.label, n_deleted, len(boundary_verts_ws),
+        "Concavity hole at zone '%s' (%s): %d faces removed, %d boundary verts.",
+        zone.label, zone.zone_type, n_deleted, len(boundary_verts_ws),
     )
 
     if patch_desc is not None and boundary_verts_ws:

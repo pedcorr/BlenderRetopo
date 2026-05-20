@@ -304,6 +304,10 @@ def _detect_concavity_zones(sculpt_obj) -> list[SemanticZone]:
     body_diag = float(np.linalg.norm(verts_ws.max(axis=0) - verts_ws.min(axis=0)))
     max_radius = body_diag * 0.05
 
+    # Vertical mid-point (Z axis = up in Blender).  Clusters below this are
+    # labelled "mouth"; clusters above are "eye_socket".
+    z_mid = float(verts_ws[:, 2].mean())
+
     zones: list[SemanticZone] = []
     for cluster in clusters[:constants.SEMANTIC_CONCAVITY_MAX_ZONES]:
         pts    = verts_ws[cluster]
@@ -314,9 +318,10 @@ def _detect_concavity_zones(sculpt_obj) -> list[SemanticZone]:
         # Use mean + 1σ of cluster distances instead of the max, then hard-cap.
         dists  = np.linalg.norm(pts - center, axis=1)
         radius = min(float(dists.mean() + dists.std()), max_radius)
+        zone_type = "mouth" if float(center[2]) < z_mid else "eye_socket"
         zones.append(SemanticZone(
-            zone_type="eye_socket",
-            label=f"concavity_{len(zones)}",
+            zone_type=zone_type,
+            label=f"{zone_type}_{len(zones)}",
             center=center,
             normal=normal,
             radius=radius,

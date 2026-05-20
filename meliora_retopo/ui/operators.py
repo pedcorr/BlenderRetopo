@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 
 import bpy  # type: ignore
-from bpy.props import StringProperty  # type: ignore
+from bpy.props import BoolProperty, StringProperty  # type: ignore
 from bpy.types import Operator  # type: ignore
 
 from .. import (
@@ -691,14 +691,25 @@ class MELIORA_OT_inject_semantic_patches(Operator):
 
     Runs on the active MelioraRetopo_Result mesh:
     - Detects joint rings, concavity zones, and limb caps on the sculpt.
-    - For each joint: inserts a clean deformation edge loop via bisect_plane.
-    - For each eye socket: creates a hole and appends a library patch if available.
+    - For each joint: marks the nearest straddling edge loop with crease=1 (preserves quads).
+    - For each eye socket / mouth: creates a hole and appends a library patch if available.
+      Disabled by default — enable 'Inject Eye/Mouth' for humanoid meshes only.
     - For each limb cap: appends a cap patch from the library if available.
     """
 
     bl_idname = "meliora.inject_semantic_patches"
     bl_label = "Inject Patches"
     bl_options = {"REGISTER", "UNDO"}
+
+    inject_concavities: BoolProperty(  # type: ignore[valid-type]
+        name="Inject Eye/Mouth",
+        description=(
+            "Enable eye socket and mouth hole injection. "
+            "Disable for non-humanoid meshes — concavity detection has no anatomical "
+            "context and may fire on body hollows instead of facial features."
+        ),
+        default=False,
+    )
 
     @classmethod
     def poll(cls, context):
@@ -756,7 +767,8 @@ class MELIORA_OT_inject_semantic_patches(Operator):
                 bm.free()
 
                 ok = patch_injector.inject_at_zone(
-                    retopo_obj, zone, loop, library, sandbox_root, sculpt
+                    retopo_obj, zone, loop, library, sandbox_root, sculpt,
+                    inject_concavities=self.inject_concavities,
                 )
                 if ok:
                     n_injected += 1
