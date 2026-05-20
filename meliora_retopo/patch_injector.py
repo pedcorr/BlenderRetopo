@@ -151,6 +151,18 @@ def _inject_eye_hole(
         bm.free()
         return False
 
+    # Safety guard: never delete more than 5% of the mesh in one zone.
+    # A larger fraction almost always means the zone radius is miscalibrated.
+    max_deletable = max(1, int(len(bm.faces) * 0.05))
+    if len(zone_faces) > max_deletable:
+        _log.warning(
+            "Zone '%s' would delete %d/%d faces (>5%%); skipping — tune "
+            "SEMANTIC_CONCAVITY_PERCENTILE or zone radius.",
+            zone.label, len(zone_faces), len(bm.faces),
+        )
+        bm.free()
+        return False
+
     # Boundary verts: zone-face verts that also touch non-zone faces.
     # Collected BEFORE deletion so they survive as the hole boundary ring.
     zone_face_set = {f.index for f in zone_faces}

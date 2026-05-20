@@ -298,6 +298,12 @@ def _detect_concavity_zones(sculpt_obj) -> list[SemanticZone]:
 
     clusters.sort(key=len, reverse=True)
 
+    # Body diagonal — used to cap concavity radii so they can't swallow large
+    # fractions of the mesh.  5% of body diagonal is a reasonable upper bound
+    # for a facial feature (eye socket, mouth corner) on any humanoid scale.
+    body_diag = float(np.linalg.norm(verts_ws.max(axis=0) - verts_ws.min(axis=0)))
+    max_radius = body_diag * 0.05
+
     zones: list[SemanticZone] = []
     for cluster in clusters[:constants.SEMANTIC_CONCAVITY_MAX_ZONES]:
         pts    = verts_ws[cluster]
@@ -305,7 +311,9 @@ def _detect_concavity_zones(sculpt_obj) -> list[SemanticZone]:
         avg_n  = normals_ws[cluster].mean(axis=0)
         nn     = float(np.linalg.norm(avg_n))
         normal = avg_n / max(nn, 1e-10)
-        radius = float(np.linalg.norm(pts - center, axis=1).max()) * 1.5
+        # Use mean + 1σ of cluster distances instead of the max, then hard-cap.
+        dists  = np.linalg.norm(pts - center, axis=1)
+        radius = min(float(dists.mean() + dists.std()), max_radius)
         zones.append(SemanticZone(
             zone_type="eye_socket",
             label=f"concavity_{len(zones)}",
