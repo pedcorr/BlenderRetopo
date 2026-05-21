@@ -819,6 +819,18 @@ class MELIORA_OT_inject_semantic_patches(Operator):
                 for patch_obj in new_objs:
                     _weld_inlet_ring(patch_obj)
 
+                # Shrinkwrap: snap outlet ring verts (and patch interior) onto
+                # the sculpt surface.  The retopo verts are already on the surface
+                # from QuadriFlow; only the newly injected patch verts move.
+                sw = retopo_obj.modifiers.new("_MelioraInjectSnap", "SHRINKWRAP")
+                sw.target = sculpt
+                sw.wrap_method = "NEAREST_SURFACEPOINT"
+                sw.offset = 0.0
+                try:
+                    bpy.ops.object.modifier_apply(modifier=sw.name)
+                except Exception:
+                    retopo_obj.modifiers.remove(sw)
+
             wm.progress_update(100)
 
             # Final mesh stats for the report

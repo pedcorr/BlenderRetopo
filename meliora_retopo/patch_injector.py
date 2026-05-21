@@ -307,10 +307,18 @@ def _inject_limb_cap(
     sandbox_root: str,
     sculpt_obj,
 ) -> bool:
-    """Locate open boundary edges near the zone and append a cap patch."""
+    """Cut a hole at the limb tip and weld a cap patch over it.
+
+    QuadriFlow always produces a closed mesh, so there are no pre-existing open
+    boundary edges at the limb end.  This function deletes the terminal faces
+    (same approach as _inject_eye_hole) to create the hole, then welds a cap.
+    """
     import bmesh  # type: ignore
     from mathutils import Vector  # type: ignore
 
+    # Try to find a matching cap by probing the likely hole sizes first.
+    # For caps we try stump_cap_8 (8 edges) and stump_cap_4 (4 edges).
+    # The actual hole size is determined after face deletion; re-match below.
     patch_desc = _find_patch(library, "patches/caps")
     if patch_desc is None:
         _log.info("No 'patches/caps' in library for zone '%s'; skipping.", zone.label)
@@ -318,31 +326,113 @@ def _inject_limb_cap(
 
     bm = bmesh.new()
     bm.from_mesh(retopo_obj.data)
-    bm.edges.ensure_lookup_table()
     bm.verts.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
 
-    mw_inv = retopo_obj.matrix_world.inverted()
+    mw = retopo_obj.matrix_world
+    mw_inv = mw.inverted()
     center_ls = mw_inv @ Vector(zone.center.tolist())
     obj_scale = retopo_obj.matrix_world.to_scale()
     mean_scale = (abs(obj_scale.x) + abs(obj_scale.y) + abs(obj_scale.z)) / 3.0
     radius_ls = zone.radius / max(mean_scale, 1e-6)
 
-    boundary_verts = [
-        v for v in bm.verts
-        if any(len(e.link_faces) < 2 for e in v.link_edges)
-        and (v.co - center_ls).length < radius_ls
-    ]
-    bm.free()
+    sample_edges = bm.edges[:min(200, len(bm.edges))]
+    if sample_edges:
+        import numpy as _np
+        mean_edge_ls = float(_np.mean([e.calc_length() for e in sample_edges]))
+        radius_ls = max(radius_ls, 1.2 * mean_edge_ls)
 
-    if not boundary_verts:
-        _log.debug("No boundary verts near zone '%s'.", zone.label)
+    zone_faces = [
+        f for f in bm.faces
+        if (
+            Vector([sum(v.co[i] for v in f.verts) / len(f.verts) for i in range(3)])
+            - center_ls
+        ).length < radius_ls
+    ]
+
+    if not zone_faces:
+        bm.free()
+        _log.debug("No faces within cap zone '%s' radius.", zone.label)
+        return False
+
+    inlet_edge_count = (patch_desc.get("inlet") or {}).get("edge_count", 0)
+    if inlet_edge_count >= 4:
+        max_by_inlet = max(1, (inlet_edge_count - 2) // 2)
+        if len(zone_faces) > max_by_inlet:
+            def _fc(f):
+                return Vector([sum(v.co[i] for v in f.verts)/len(f.verts) for i in range(3)])
+            zone_faces_sorted = sorted(zone_faces, key=lambda f: (_fc(f)-center_ls).length)
+            seed = zone_faces_sorted[0]
+            flood = [seed]; flood_set = {seed.index}
+            candidates = {f.index: f for f in zone_faces_sorted[1:]}
+            frontier = [seed]
+            while len(flood) < max_by_inlet and frontier:
+                nf = []
+                for ff in frontier:
+                    for e in ff.edges:
+                        for adj in e.link_faces:
+                            if adj.index in candidates and adj.index not in flood_set:
+                                flood_set.add(adj.index); flood.append(adj)
+                                nf.append(adj); del candidates[adj.index]
+                                if len(flood) >= max_by_inlet: break
+                        if len(flood) >= max_by_inlet: break
+                    if len(flood) >= max_by_inlet: break
+                frontier = nf
+            zone_faces = flood
+
+    max_deletable = max(1, int(len(bm.faces) * 0.05))
+    if len(zone_faces) > max_deletable:
+        _log.warning("Cap zone '%s' would delete >5%% of mesh; skipping.", zone.label)
+        bm.free()
+        return False
+
+    # Collect boundary ring (topological order) before deletion.
+    zone_face_set = {f.index for f in zone_faces}
+    ring_edges_pre = []
+    for f in zone_faces:
+        for e in f.edges:
+            if sum(1 for lf in e.link_faces if lf.index in zone_face_set) == 1:
+                ring_edges_pre.append(e)
+
+    ring_adj_pre: dict = {}
+    for e in ring_edges_pre:
+        v0, v1 = e.verts[0].index, e.verts[1].index
+        ring_adj_pre.setdefault(v0, []).append(v1)
+        ring_adj_pre.setdefault(v1, []).append(v0)
+
+    ordered_vi: list = []
+    if ring_adj_pre:
+        start = min(ring_adj_pre)
+        ordered_vi = [start]; prev = -1; cur = start
+        for _ in range(len(ring_adj_pre) - 1):
+            nexts = [v for v in ring_adj_pre[cur] if v != prev]
+            if not nexts: break
+            ordered_vi.append(nexts[0]); prev, cur = cur, nexts[0]
+
+    boundary_verts_ws = [mw @ bm.verts[vi].co for vi in ordered_vi]
+
+    bmesh.ops.delete(bm, geom=zone_faces, context="FACES")
+    bm.to_mesh(retopo_obj.data)
+    bm.free()
+    retopo_obj.data.update()
+
+    n_boundary = len(boundary_verts_ws)
+    if n_boundary == 0:
+        return False
+
+    # Re-match cap patch to the actual hole size.
+    matched = _find_patch(library, "patches/caps", edge_count=n_boundary)
+    if matched is None:
+        matched = patch_desc  # use whatever we found earlier
+    if matched is None:
         return False
 
     _log.info(
-        "Limb cap zone '%s': %d boundary verts found; appending cap patch.",
-        zone.label, len(boundary_verts),
+        "Cap zone '%s': %d boundary verts; welding cap '%s'.",
+        zone.label, n_boundary, matched.get("id"),
     )
-    _append_patch_at_center(retopo_obj, zone, patch_desc, sandbox_root)
+    _append_and_weld_patch(retopo_obj, zone, matched, sandbox_root, boundary_verts_ws)
     return True
 
 
@@ -350,12 +440,21 @@ def _inject_limb_cap(
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _find_patch(library: dict, category_prefix: str):
-    """Return the first library entry whose category starts with ``category_prefix``."""
+def _find_patch(library: dict, category_prefix: str, edge_count: int = 0):
+    """Return the best library entry whose category starts with ``category_prefix``.
+
+    If ``edge_count`` is non-zero, prefer an entry whose inlet edge_count matches.
+    Falls back to the first entry in the category if no exact match exists.
+    """
+    first_match = None
     for _tid, desc in library.items():
-        if desc.get("category", "").startswith(category_prefix):
+        if not desc.get("category", "").startswith(category_prefix):
+            continue
+        if first_match is None:
+            first_match = desc
+        if edge_count and (desc.get("inlet") or {}).get("edge_count") == edge_count:
             return desc
-    return None
+    return first_match
 
 
 def _append_and_weld_patch(
