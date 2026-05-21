@@ -187,6 +187,49 @@ def _inject_eye_hole(
         bm.free()
         return False
 
+    # Cap deletion count so the resulting hole edge count matches the patch inlet.
+    # For a quad mesh, deleting N faces creates approximately (N + 4) boundary edges;
+    # solving for N: N = patch_inlet_count - 4.  This prevents count mismatches
+    # that force the weld into the nearest-vert fallback path and create NM verts.
+    inlet_edge_count = (patch_desc.get("inlet") or {}).get("edge_count", 0) if patch_desc else 0
+    if inlet_edge_count >= 4:
+        # For a convex run of N edge-connected quads, boundary edges ≈ 2N + 2.
+        # Solving: N = (inlet_edge_count - 2) / 2
+        # Use flood-fill from the nearest face so all N faces share at least
+        # one edge — a "proximity sort then take top N" can include vertex-only
+        # adjacent faces, which adds 4 extra boundary edges per gap.
+        max_by_inlet = max(1, (inlet_edge_count - 2) // 2)
+        if len(zone_faces) > max_by_inlet:
+            def _face_centroid(f):
+                return Vector([sum(v.co[i] for v in f.verts) / len(f.verts)
+                                for i in range(3)])
+            zone_faces_sorted = sorted(
+                zone_faces, key=lambda f: (_face_centroid(f) - center_ls).length
+            )
+            seed = zone_faces_sorted[0]
+            flood = [seed]
+            flood_set = {seed.index}
+            candidates = {f.index: f for f in zone_faces_sorted[1:]}
+            frontier = [seed]
+            while len(flood) < max_by_inlet and frontier:
+                next_frontier = []
+                for f in frontier:
+                    for e in f.edges:
+                        for adj in e.link_faces:
+                            if adj.index in candidates and adj.index not in flood_set:
+                                flood_set.add(adj.index)
+                                flood.append(adj)
+                                next_frontier.append(adj)
+                                del candidates[adj.index]
+                                if len(flood) >= max_by_inlet:
+                                    break
+                        if len(flood) >= max_by_inlet:
+                            break
+                    if len(flood) >= max_by_inlet:
+                        break
+                frontier = next_frontier
+            zone_faces = flood
+
     # Safety guard: never delete more than 5% of the mesh in one zone.
     # A larger fraction almost always means the zone radius is miscalibrated.
     max_deletable = max(1, int(len(bm.faces) * 0.05))
@@ -200,16 +243,42 @@ def _inject_eye_hole(
         return False
 
     # Boundary verts: zone-face verts that also touch non-zone faces.
-    # Collected BEFORE deletion so they survive as the hole boundary ring.
+    # Collected BEFORE deletion in TOPOLOGICAL RING ORDER so the weld can
+    # safely use a cyclic rotation — adjacent items in the list are adjacent
+    # in the hole boundary ring, which prevents 3-face NM edges from forming
+    # when an inlet ring edge maps to an interior retopo edge.
     zone_face_set = {f.index for f in zone_faces}
-    boundary_vert_indices = set()
+
+    # Edges that border the hole: 1 adjacent face in zone, 1 outside.
+    ring_edges = []
     for f in zone_faces:
-        for v in f.verts:
-            if any(lf.index not in zone_face_set for lf in v.link_faces):
-                boundary_vert_indices.add(v.index)
+        for e in f.edges:
+            if sum(1 for lf in e.link_faces if lf.index in zone_face_set) == 1:
+                ring_edges.append(e)
+
+    # Walk the ring edges to get ordered vert sequence.
+    ring_adj: dict = {}
+    for e in ring_edges:
+        v0, v1 = e.verts[0].index, e.verts[1].index
+        ring_adj.setdefault(v0, []).append(v1)
+        ring_adj.setdefault(v1, []).append(v0)
+
+    ordered_vi: list = []
+    if ring_adj:
+        start = min(ring_adj)
+        ordered_vi = [start]
+        prev = -1
+        cur = start
+        for _ in range(len(ring_adj) - 1):
+            nexts = [v for v in ring_adj[cur] if v != prev]
+            if not nexts:
+                break
+            nxt = nexts[0]
+            ordered_vi.append(nxt)
+            prev, cur = cur, nxt
 
     mw = retopo_obj.matrix_world
-    boundary_verts_ws = [mw @ bm.verts[vi].co for vi in sorted(boundary_vert_indices)]
+    boundary_verts_ws = [mw @ bm.verts[vi].co for vi in ordered_vi]
 
     n_deleted = len(zone_faces)
     bmesh.ops.delete(bm, geom=zone_faces, context="FACES")
@@ -303,10 +372,6 @@ def _append_and_weld_patch(
     seam at zero gap.
     """
     from .library import append_template  # type: ignore
-    from .stitcher import (  # type: ignore
-        _align_patch_inlet_to_boundary,
-        _weld_patch_inlet_to_boundary,
-    )
     from mathutils import Vector  # type: ignore
 
     blend_path = patch_desc.get("_blend_path")
@@ -321,11 +386,144 @@ def _append_and_weld_patch(
         _log.error("Failed to append patch '%s': %s", patch_id, exc)
         return
 
-    # Centre the patch at the zone, then align and snap the inlet ring.
+    # Place patch at zone centre, bake transforms, then snap inlet verts to the
+    # hole boundary using a direct in-place weld that never reads matrix_world.
+    # matrix_world is STALE in scripted contexts (cached before depsgraph fires),
+    # so _weld_patch_inlet_to_boundary (which reads mw @ v.co) would compute
+    # wrong snap positions.  After transform_apply, local coords == world coords,
+    # so we can read/write v.co directly.
+    import bpy as _bpy  # type: ignore
+    import math as _math
+    import numpy as _np
+    from mathutils import Vector as _Vec
+
     patch_obj.location = Vector(zone.center.tolist())
-    _align_patch_inlet_to_boundary(patch_obj, patch_desc, boundary_verts_ws)
-    _weld_patch_inlet_to_boundary(patch_obj, patch_desc, boundary_verts_ws)
-    _log.info("Patch '%s' appended and welded at zone '%s'.", patch_id, zone.label)
+    _bpy.ops.object.select_all(action="DESELECT")
+    patch_obj.select_set(True)
+    _bpy.context.view_layer.objects.active = patch_obj
+    _bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    # After apply: v.co is in world space (local == world, no matrix needed).
+
+    # Identify the inlet ring by finding the patch's boundary loop that is
+    # closest to zone.center in world space.  After transform_apply, all vert
+    # coords are in world space, so the inlet ring (placed at zone.center) is
+    # the nearest boundary loop.  This is more robust than relying on vertex
+    # groups (e.g. mouth_loop_8 has BOUND_inlet incorrectly mixing boundary
+    # and interior verts from both boundary loops).
+    import bmesh as _bm_p
+    bm_p = _bm_p.new()
+    bm_p.from_mesh(patch_obj.data)
+    bm_p.edges.ensure_lookup_table()
+    bm_p.verts.ensure_lookup_table()
+
+    # Collect all patch boundary loops (connected components of boundary edges).
+    p_bi = {e.index for e in bm_p.edges if len(e.link_faces) < 2}
+    p_vis: set = set(); p_loops: list = []
+    for s in p_bi:
+        if s in p_vis:
+            continue
+        lp: list = []; q = [s]
+        while q:
+            ei = q.pop()
+            if ei in p_vis:
+                continue
+            p_vis.add(ei); lp.append(ei)
+            for pv in bm_p.edges[ei].verts:
+                for ne in pv.link_edges:
+                    if ne.index in p_bi and ne.index not in p_vis:
+                        q.append(ne.index)
+        if lp:
+            vi_set = {bm_p.edges[ei].verts[k].index for ei in lp for k in range(2)}
+            ctr = sum((_Vec(bm_p.verts[vi].co[:]) for vi in vi_set), _Vec()) / len(vi_set)
+            p_loops.append((lp, vi_set, ctr))
+
+    bm_p.free()
+
+    if not p_loops:
+        _log.warning("Patch '%s' has no boundary loops; skipping weld.", patch_id)
+        return
+
+    # Inlet loop = closest to zone.center (all coords are world-space after apply).
+    zone_c_ws = _Vec(zone.center.tolist())
+    p_loops.sort(key=lambda x: (x[2] - zone_c_ws).length)
+    _inlet_loop_edges, inlet_loop_vi, _inlet_ctr = p_loops[0]
+
+    if len(inlet_loop_vi) != len(boundary_verts_ws):
+        _log.warning(
+            "Patch '%s' inlet loop size %d != hole boundary size %d; "
+            "falling back to nearest-vert.",
+            patch_id, len(inlet_loop_vi), len(boundary_verts_ws),
+        )
+        # Nearest-vert fallback (count mismatch).
+        bound_list = list(boundary_verts_ws)
+        for vi in inlet_loop_vi:
+            v_ws = _Vec(patch_obj.data.vertices[vi].co[:])
+            nearest = min(bound_list, key=lambda b, w=v_ws: (b - w).length_squared)
+            patch_obj.data.vertices[vi].co = nearest
+        patch_obj.data.update()
+        return
+
+    # Build ring adjacency using ONLY the boundary edges of the inlet loop.
+    # Interior edges (2+ faces) between inlet-loop verts are chord connections
+    # that must NOT be included — they would create NM topology after the weld.
+    # bm_p was freed; rebuild briefly just for edge face-count lookup.
+    bm_p2 = _bm_p.new()
+    bm_p2.from_mesh(patch_obj.data)
+    bm_p2.edges.ensure_lookup_table()
+
+    loop_adj_d: dict = {}
+    for e in bm_p2.edges:
+        if len(e.link_faces) != 1:
+            continue  # skip interior edges
+        v0, v1 = e.verts[0].index, e.verts[1].index
+        if v0 in inlet_loop_vi and v1 in inlet_loop_vi:
+            loop_adj_d.setdefault(v0, []).append(v1)
+            loop_adj_d.setdefault(v1, []).append(v0)
+
+    bm_p2.free()
+
+    if not loop_adj_d:
+        _log.warning("Patch '%s': no boundary ring edges in inlet loop; skipping weld.", patch_id)
+        return
+
+    i_start = min(loop_adj_d)
+    ordered_vi: list = [i_start]
+    i_prev = -1; i_cur = i_start
+    for _ in range(len(loop_adj_d) - 1):
+        nexts = [v for v in loop_adj_d[i_cur] if v != i_prev]
+        if not nexts:
+            break
+        i_next = nexts[0]
+        ordered_vi.append(i_next)
+        i_prev, i_cur = i_cur, i_next
+
+    n = len(ordered_vi)
+    bound = list(boundary_verts_ws)  # topological ring order from _inject_eye_hole
+
+    if n != len(bound):
+        _log.warning(
+            "Patch '%s' clean ring size %d != hole size %d; skipping.",
+            patch_id, n, len(bound),
+        )
+        return
+
+    # Collect world-space positions of the inlet ring verts.
+    inlet_ws = [_Vec(patch_obj.data.vertices[vi].co[:]) for vi in ordered_vi]
+    inlet_rev = list(reversed(inlet_ws))
+    vi_rev = list(reversed(ordered_vi))
+
+    best_off, best_cost, best_vi = 0, float("inf"), ordered_vi
+    for cand_ws, cand_vi in ((inlet_ws, ordered_vi), (inlet_rev, vi_rev)):
+        for off in range(n):
+            cost = sum((bound[i] - cand_ws[(i + off) % n]).length for i in range(n))
+            if cost < best_cost:
+                best_cost, best_off, best_vi = cost, off, cand_vi
+
+    for j, vi in enumerate(best_vi):
+        patch_obj.data.vertices[vi].co = bound[(j - best_off) % n]
+
+    patch_obj.data.update()
+    _log.info("Patch '%s' welded at zone '%s'.", patch_id, zone.label)
 
 
 def _append_patch_at_center(retopo_obj, zone: SemanticZone, patch_desc: dict, sandbox_root: str) -> None:

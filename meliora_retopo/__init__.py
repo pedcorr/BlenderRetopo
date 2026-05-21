@@ -100,6 +100,15 @@ def _build_property_group():
             description="Align edge loops to sharp edges and hard-surface features.",
             default=True,
         )
+        inject_concavities: BoolProperty(  # type: ignore[valid-type]
+            name="Eye/Mouth",
+            description=(
+                "Inject eye socket and mouth hole patches during semantic injection. "
+                "Enable only for humanoid meshes — concavity detection has no anatomical "
+                "context on non-humanoid geometry."
+            ),
+            default=False,
+        )
 
         library_path: StringProperty(  # type: ignore[valid-type]
             name="Library", subtype="DIR_PATH",

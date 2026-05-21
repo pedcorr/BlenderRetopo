@@ -107,15 +107,17 @@ class MELIORA_PT_main(Panel):
             big.scale_y = 2.0
             big.operator("meliora.quadriflow_remesh", text="Remesh", icon="MOD_REMESH")
 
-            # Show patch-injection button only once a result mesh exists
+            # Show patch-injection controls only once a result mesh exists
             if bpy.data.objects.get("MelioraRetopo_Result"):
                 layout.separator(factor=0.3)
-                row_inj = layout.row()
-                row_inj.operator(
+                row_inj = layout.row(align=True)
+                row_inj.prop(props, "inject_concavities", text="Eye/Mouth", toggle=True)
+                op = row_inj.operator(
                     "meliora.inject_semantic_patches",
                     text="Inject Patches",
                     icon="MESH_GRID",
                 )
+                op.inject_concavities = props.inject_concavities
 
         # ---- Template controls --------------------------------------------
         else:

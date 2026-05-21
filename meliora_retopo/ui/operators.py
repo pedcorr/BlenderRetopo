@@ -755,8 +755,11 @@ class MELIORA_OT_inject_semantic_patches(Operator):
             mw_inv = retopo_obj.matrix_world.inverted()
             n_injected = 0
 
+            # Snapshot existing objects so we can find newly appended patches.
+            objects_before = set(bpy.data.objects.keys())
+
             for i, zone in enumerate(zones):
-                wm.progress_update(30 + int(65 * (i / len(zones))))
+                wm.progress_update(30 + int(50 * (i / len(zones))))
 
                 # Re-build bmesh for loop detection after each mutation
                 bm = _bm.new()
@@ -773,8 +776,64 @@ class MELIORA_OT_inject_semantic_patches(Operator):
                 if ok:
                     n_injected += 1
 
+            wm.progress_update(80)
+
+            # Join any newly appended patch objects into retopo_obj, then
+            # merge-by-distance to close the welded seams.
+            new_objs = [
+                bpy.data.objects[n] for n in bpy.data.objects.keys()
+                if n not in objects_before and n != retopo_obj.name
+                and bpy.data.objects[n].type == "MESH"
+            ]
+            # Join patches one at a time and weld each inlet ring individually.
+            # Doing all joins + one weld at the end causes cross-zone contamination
+            # in the targetmap when weld_verts processes all 3×8 pairs at once.
+            import bmesh as _bmesh
+            from collections import defaultdict as _dd
+
+            def _weld_inlet_ring(obj):
+                """Join one patch into retopo_obj and close its inlet seam."""
+                bpy.ops.object.select_all(action="DESELECT")
+                obj.select_set(True)
+                retopo_obj.select_set(True)
+                context.view_layer.objects.active = retopo_obj
+                bpy.ops.object.join()
+
+                # Merge co-located vert pairs at floating-point epsilon.
+                # _append_and_weld_patch snaps each inlet ring vert to its exact
+                # hole-boundary vert position.  remove_doubles at 1e-6 merges
+                # ONLY those exact coincidences.  Vertex groups are NOT used
+                # because some patches (e.g. mouth_loop_8) have BOUND_inlet
+                # incorrectly assigned, mixing boundary and interior verts.
+                bm_f = _bm.new()
+                bm_f.from_mesh(retopo_obj.data)
+                bm_f.verts.ensure_lookup_table()
+                _bmesh.ops.remove_doubles(
+                    bm_f, verts=list(bm_f.verts), dist=1e-6
+                )
+                bm_f.to_mesh(retopo_obj.data)
+                bm_f.free()
+                retopo_obj.data.update()
+
+            if new_objs:
+                for patch_obj in new_objs:
+                    _weld_inlet_ring(patch_obj)
+
             wm.progress_update(100)
-            msg = f"Injected at {n_injected}/{len(zones)} zones."
+
+            # Final mesh stats for the report
+            bm_r = _bm.new()
+            bm_r.from_mesh(retopo_obj.data)
+            open_e = sum(1 for e in bm_r.edges if len(e.link_faces) < 2)
+            nm_v   = sum(1 for v in bm_r.verts if not v.is_manifold)
+            n_face = len(bm_r.faces)
+            bm_r.free()
+
+            patch_note = f", {len(new_objs)} patch(es) welded" if new_objs else ""
+            msg = (
+                f"Injected {n_injected}/{len(zones)} zones{patch_note}. "
+                f"{n_face} faces, {open_e} open edges, {nm_v} NM verts."
+            )
             level = "INFO" if n_injected > 0 else "WARNING"
             self.report({level}, msg)
             return {"FINISHED"}
