@@ -90,10 +90,9 @@ SEMANTIC_NECK_RATIO           = 0.78
 SEMANTIC_BIMODAL_GAP          = 0.28
 SEMANTIC_BIMODAL_MIN_SAMPLES  = 8
 SEMANTIC_MERGE_WINDOW         = 3
-SEMANTIC_CONCAVITY_MIN_VERTS  = 2000
-SEMANTIC_CONCAVITY_PERCENTILE = 10
-SEMANTIC_CONCAVITY_MIN_CLUSTER = 20
-SEMANTIC_CONCAVITY_MAX_ZONES  = 4
+SEMANTIC_CONCAVITY_MIN_VERTS   = 2000
+SEMANTIC_CONCAVITY_MIN_CLUSTER = 8    # min verts to form a valid concavity cluster
+SEMANTIC_CONCAVITY_MAX_ZONES   = 4
 
 # ---------------------------------------------------------------------------
 # Security limits — caps on user-supplied data to prevent resource exhaustion

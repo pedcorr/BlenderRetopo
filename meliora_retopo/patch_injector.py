@@ -163,6 +163,17 @@ def _inject_eye_hole(
     mean_scale = (abs(obj_scale.x) + abs(obj_scale.y) + abs(obj_scale.z)) / 3.0
     radius_ls = zone.radius / max(mean_scale, 1e-6)
 
+    # The zone radius is derived from the dense sculpt mesh; the retopo mesh is
+    # much coarser (each face can be wider than the raw zone radius).  Floor the
+    # deletion radius at 2× the retopo mean edge length so we always capture at
+    # least a few faces around the feature.
+    bm.edges.ensure_lookup_table()
+    sample_edges = bm.edges[:min(200, len(bm.edges))]
+    if sample_edges:
+        import numpy as _np
+        mean_edge_ls = float(_np.mean([e.calc_length() for e in sample_edges]))
+        radius_ls = max(radius_ls, 2.0 * mean_edge_ls)
+
     zone_faces = [
         f for f in bm.faces
         if (
@@ -182,7 +193,7 @@ def _inject_eye_hole(
     if len(zone_faces) > max_deletable:
         _log.warning(
             "Zone '%s' would delete %d/%d faces (>5%%); skipping — tune "
-            "SEMANTIC_CONCAVITY_PERCENTILE or zone radius.",
+            "SEMANTIC_CONCAVITY_MIN_CLUSTER or zone radius.",
             zone.label, len(zone_faces), len(bm.faces),
         )
         bm.free()

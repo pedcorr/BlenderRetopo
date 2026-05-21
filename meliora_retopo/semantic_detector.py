@@ -266,9 +266,19 @@ def _detect_concavity_zones(sculpt_obj) -> list[SemanticZone]:
     np.add.at(cnt,  eb, 1)
     curv /= np.maximum(cnt, 1)
 
-    thresh = float(np.percentile(curv, constants.SEMANTIC_CONCAVITY_PERCENTILE))
-    if thresh >= 0:
+    # Compute threshold from negative-curvature verts only.
+    # Using a global percentile fails on mostly-convex meshes (e.g. a sphere
+    # with eye-socket dents): p10 of the full distribution is positive, so the
+    # old "if thresh >= 0: return []" guard fired even when deep concavities
+    # existed.  Fix: restrict to the negative half and use its mean as the
+    # threshold, which keeps the above-average-concavity verts — the eye socket
+    # and mouth clusters — while still excluding the shallow-concavity noise near
+    # pole seams.
+    neg_mask = curv < 0
+    if neg_mask.sum() < constants.SEMANTIC_CONCAVITY_MIN_CLUSTER:
         return []
+    neg_curv = curv[neg_mask]
+    thresh = float(neg_curv.mean())  # keep verts more concave than the neg average
 
     concave = curv < thresh
 
