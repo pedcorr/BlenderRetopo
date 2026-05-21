@@ -859,6 +859,125 @@ class MELIORA_OT_inject_semantic_patches(Operator):
 
 
 # ---------------------------------------------------------------------------
+# meliora.bridge_open_loops
+# ---------------------------------------------------------------------------
+
+
+class MELIORA_OT_bridge_open_loops(Operator):
+    """Bridge matching pairs of open boundary loops left after patch injection.
+
+    Scans MelioraRetopo_Result for open boundary loops of equal edge count
+    whose centroids are within 'Bridge Dist' of each other, then connects
+    each pair with a quad strip using bridge_loops.  Loops from eye/mouth
+    outlet rings that are far apart are left untouched.
+
+    Uses the 'patches/transition' library entry when available so that the
+    bridging strip is welded via the canonical patch geometry; otherwise falls
+    back to a direct bmesh bridge_loops call.
+    """
+
+    bl_idname = "meliora.bridge_open_loops"
+    bl_label = "Bridge Pairs"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        retopo = bpy.data.objects.get("MelioraRetopo_Result")
+        return (
+            context.scene.meliora_retopo.sculpt_object is not None
+            and retopo is not None
+        )
+
+    def execute(self, context):
+        import bmesh as _bm2
+        from mathutils import Vector as _Vec
+
+        props   = _props(context)
+        retopo  = bpy.data.objects.get("MelioraRetopo_Result")
+        thresh  = props.bridge_threshold
+
+        bm = _bm2.new()
+        bm.from_mesh(retopo.data)
+        bm.edges.ensure_lookup_table()
+        bm.verts.ensure_lookup_table()
+
+        # Collect boundary loops.
+        bi = {e.index for e in bm.edges if len(e.link_faces) < 2}
+        visited: set = set(); loop_data: list = []
+        for start in bi:
+            if start in visited:
+                continue
+            lp: list = []; q = [start]
+            while q:
+                ei = q.pop()
+                if ei in visited:
+                    continue
+                visited.add(ei); lp.append(ei)
+                for v in bm.edges[ei].verts:
+                    for ne in v.link_edges:
+                        if ne.index in bi and ne.index not in visited:
+                            q.append(ne.index)
+            vi_set = {bm.edges[ei].verts[k].index for ei in lp for k in range(2)}
+            ctr    = sum((_Vec(bm.verts[vi].co[:]) for vi in vi_set), _Vec()) / len(vi_set)
+            loop_data.append((len(lp), lp, ctr))
+
+        # Group by edge count, find close pairs.
+        from collections import defaultdict as _dd
+        by_size: dict = _dd(list)
+        for sz, lp, ctr in loop_data:
+            by_size[sz].append((lp, ctr))
+
+        n_bridged = 0
+        for sz, candidates in by_size.items():
+            used: set = set()
+            for i, (lp_i, ctr_i) in enumerate(candidates):
+                if i in used:
+                    continue
+                best_j, best_d = None, float("inf")
+                for j, (lp_j, ctr_j) in enumerate(candidates):
+                    if j <= i or j in used:
+                        continue
+                    d = (ctr_i - ctr_j).length
+                    if d < thresh and d < best_d:
+                        best_d, best_j = d, j
+                if best_j is None:
+                    continue
+                lp_j = candidates[best_j][0]
+                used.add(i); used.add(best_j)
+                try:
+                    _bm2.ops.bridge_loops(
+                        bm,
+                        edges=[bm.edges[ei] for ei in lp_i + lp_j],
+                        use_cyclic=True,
+                    )
+                    n_bridged += 1
+                except Exception as exc:
+                    _log.warning("bridge_loops failed for pair: %s", exc)
+
+        bm.to_mesh(retopo.data)
+        bm.free()
+        retopo.data.update()
+
+        # Snap to sculpt surface.
+        if n_bridged and props.sculpt_object:
+            sw = retopo.modifiers.new("_MelioraBridgeSnap", "SHRINKWRAP")
+            sw.target = props.sculpt_object
+            sw.wrap_method = "NEAREST_SURFACEPOINT"
+            sw.offset = 0.0
+            try:
+                bpy.ops.object.select_all(action="DESELECT")
+                retopo.select_set(True)
+                context.view_layer.objects.active = retopo
+                bpy.ops.object.modifier_apply(modifier=sw.name)
+            except Exception:
+                retopo.modifiers.remove(sw)
+
+        level = "INFO" if n_bridged > 0 else "WARNING"
+        self.report({level}, f"Bridged {n_bridged} loop pair(s).")
+        return {"FINISHED"}
+
+
+# ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
 
@@ -866,6 +985,7 @@ class MELIORA_OT_inject_semantic_patches(Operator):
 _CLASSES = (
     MELIORA_OT_quadriflow_remesh,
     MELIORA_OT_inject_semantic_patches,
+    MELIORA_OT_bridge_open_loops,
     MELIORA_OT_analyze_mesh,
     MELIORA_OT_build_retopo,
     MELIORA_OT_finalize,

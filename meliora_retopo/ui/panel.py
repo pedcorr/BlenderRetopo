@@ -107,8 +107,9 @@ class MELIORA_PT_main(Panel):
             big.scale_y = 2.0
             big.operator("meliora.quadriflow_remesh", text="Remesh", icon="MOD_REMESH")
 
-            # Show patch-injection controls only once a result mesh exists
-            if bpy.data.objects.get("MelioraRetopo_Result"):
+            # Show patch-injection controls + status once a result mesh exists
+            retopo = bpy.data.objects.get("MelioraRetopo_Result")
+            if retopo:
                 layout.separator(factor=0.3)
                 row_inj = layout.row(align=True)
                 row_inj.prop(props, "inject_concavities", text="Eye/Mouth", toggle=True)
@@ -118,6 +119,57 @@ class MELIORA_PT_main(Panel):
                     icon="MESH_GRID",
                 )
                 op.inject_concavities = props.inject_concavities
+
+                # Live mesh stats
+                try:
+                    import bmesh as _bm_panel
+                    bm_p = _bm_panel.new()
+                    bm_p.from_mesh(retopo.data)
+                    bm_p.edges.ensure_lookup_table()
+                    bm_p.verts.ensure_lookup_table()
+                    n_faces    = len(bm_p.faces)
+                    open_e     = sum(1 for e in bm_p.edges if len(e.link_faces) < 2)
+                    nm_v       = sum(1 for v in bm_p.verts if not v.is_manifold)
+                    # Count boundary loops
+                    bi_p = {e.index for e in bm_p.edges if len(e.link_faces) < 2}
+                    vis_p: set = set(); n_loops = 0
+                    for s in bi_p:
+                        if s not in vis_p:
+                            n_loops += 1; q_p = [s]
+                            while q_p:
+                                ei = q_p.pop()
+                                if ei in vis_p: continue
+                                vis_p.add(ei)
+                                for vp in bm_p.edges[ei].verts:
+                                    for ne in vp.link_edges:
+                                        if ne.index in bi_p and ne.index not in vis_p:
+                                            q_p.append(ne.index)
+                    bm_p.free()
+
+                    stat_box = layout.box()
+                    stat_row = stat_box.row()
+                    stat_row.scale_y = 0.8
+                    stat_row.label(
+                        text=f"{n_faces} quads  ·  {n_loops} open rings",
+                        icon="CHECKMARK" if nm_v == 0 else "ERROR",
+                    )
+                    if nm_v:
+                        stat_box.label(text=f"⚠ {nm_v} non-manifold verts", icon="ERROR")
+
+                    # Bridge Pairs button — only show when open loops exist
+                    if n_loops > 0:
+                        layout.separator(factor=0.2)
+                        col_br = layout.column(align=True)
+                        col_br.use_property_split = True
+                        col_br.use_property_decorate = False
+                        col_br.prop(props, "bridge_threshold")
+                        col_br.operator(
+                            "meliora.bridge_open_loops",
+                            text=f"Bridge Pairs ({n_loops} rings)",
+                            icon="MOD_EDGESPLIT",
+                        )
+                except Exception:
+                    pass
 
         # ---- Template controls --------------------------------------------
         else:
@@ -267,24 +319,24 @@ class MELIORA_PT_options(Panel):
     bl_category = "Meliora Retopo"
     bl_options = {"DEFAULT_CLOSED"}
 
-    @classmethod
-    def poll(cls, context):
-        return _effective_mode(context) == "TEMPLATE"
-
     def draw(self, context):
         layout = self.layout
         props = context.scene.meliora_retopo
+        mode = _effective_mode(context)
         col = layout.column(align=True)
         col.use_property_split = True
         col.use_property_decorate = False
-        col.prop(props, "show_overlays")
-        col.separator(factor=0.5)
-        col.prop(props, "raycast_positions")
-        col.prop(props, "medial_slices")
-        col.prop(props, "confidence_threshold")
-        col.separator(factor=0.5)
-        col.prop(props, "shrinkwrap_offset")
         col.prop(props, "merge_distance")
+        if mode == "QUADRIFLOW":
+            col.prop(props, "bridge_threshold")
+        if mode == "TEMPLATE":
+            col.prop(props, "show_overlays")
+            col.separator(factor=0.5)
+            col.prop(props, "raycast_positions")
+            col.prop(props, "medial_slices")
+            col.prop(props, "confidence_threshold")
+            col.separator(factor=0.5)
+            col.prop(props, "shrinkwrap_offset")
         layout.separator(factor=0.5)
         layout.operator("meliora.validate_library", icon="LIBRARY_DATA_BROKEN")
 
@@ -303,15 +355,21 @@ class MELIORA_PT_about(Panel):
         col = layout.column(align=True)
         col.scale_y = 0.85
         col.label(text="Meliora Retopo v2.0", icon="INFO")
-        col.label(text="Hybrid field-guided retopology")
+        col.label(text="Hybrid semantic + field retopology")
         col.separator(factor=0.5)
         col.label(text="QuadriFlow mode:", icon="MOD_REMESH")
-        col.label(text=" One click — any mesh, any pose")
-        col.label(text=" Target face count + subdivision")
+        col.label(text=" Remesh → all-quad, any mesh")
+        col.label(text=" Inject Patches → joints, eye,")
+        col.label(text="   mouth, limb caps auto-detected")
+        col.label(text=" Bridge Pairs → close outlet rings")
         col.separator(factor=0.5)
         col.label(text="Template mode:", icon="MESH_GRID")
         col.label(text=" Requires named vertex groups")
         col.label(text=" Anatomical edge flow")
+        col.separator(factor=0.5)
+        col.label(text="Outlet rings = inner socket", icon="QUESTION")
+        col.label(text=" openings (eye, mouth) — left open")
+        col.label(text=" for eyeball/teeth insertion.")
 
 
 _CLASSES = (

@@ -109,6 +109,14 @@ def _build_property_group():
             ),
             default=False,
         )
+        bridge_threshold: FloatProperty(  # type: ignore[valid-type]
+            name="Bridge Dist",
+            description=(
+                "Maximum centroid distance between two matching open boundary loops "
+                "for them to be considered a bridge pair."
+            ),
+            default=1.0, min=0.01, max=10.0, precision=2, step=10, unit="LENGTH",
+        )
 
         library_path: StringProperty(  # type: ignore[valid-type]
             name="Library", subtype="DIR_PATH",
