@@ -172,7 +172,7 @@ def _inject_eye_hole(
     if sample_edges:
         import numpy as _np
         mean_edge_ls = float(_np.mean([e.calc_length() for e in sample_edges]))
-        radius_ls = max(radius_ls, 2.0 * mean_edge_ls)
+        radius_ls = max(radius_ls, 1.2 * mean_edge_ls)
 
     zone_faces = [
         f for f in bm.faces
