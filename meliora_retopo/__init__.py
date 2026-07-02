@@ -118,6 +118,27 @@ def _build_property_group():
             default=1.0, min=0.01, max=10.0, precision=2, step=10, unit="LENGTH",
         )
 
+        # --- Flow guide settings ----------------------------------------------
+        guide_radius: FloatProperty(  # type: ignore[valid-type]
+            name="Guide Radius",
+            description=(
+                "Influence radius of flow guide strokes on the orientation field. "
+                "0 = automatic (1.5× the expected quad edge length)."
+            ),
+            default=0.0, min=0.0, max=10.0, precision=3, step=1, unit="LENGTH",
+        )
+        show_guides: BoolProperty(  # type: ignore[valid-type]
+            name="Show Guides",
+            description="Draw flow guide strokes in the viewport.",
+            default=True,
+        )
+        guide_strokes_json: StringProperty(  # type: ignore[valid-type]
+            name="Guide Strokes",
+            description="Serialized flow guide strokes (internal).",
+            default="[]",
+            options={"HIDDEN"},
+        )
+
         library_path: StringProperty(  # type: ignore[valid-type]
             name="Library", subtype="DIR_PATH",
             default=_default_library_path(),

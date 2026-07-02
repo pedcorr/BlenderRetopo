@@ -80,8 +80,14 @@ CROSS_FIELD_DIST_POWER = 2.0
 EPSILON = 1e-6
 
 # ---------------------------------------------------------------------------
-# Security limits — caps on user-supplied data to prevent resource exhaustion
+# Flow guide strokes
 # ---------------------------------------------------------------------------
+GUIDE_RADIUS_QUAD_FACTOR = 1.5     # auto influence radius = factor × quad edge length
+GUIDE_RESAMPLE_FACTOR = 0.5        # stroke resample spacing = factor × influence radius
+GUIDE_FIELD_ITERATIONS = 60        # Jacobi passes for guided remesh (propagates strokes)
+MAX_GUIDE_STROKES = 256            # serialization cap (scene property is user data)
+MAX_GUIDE_POINTS_PER_STROKE = 4096
+
 # ---------------------------------------------------------------------------
 # Semantic patch injection
 # ---------------------------------------------------------------------------

@@ -60,10 +60,21 @@ def field_remesh(sculpt_obj, target_faces: int,
                  use_symmetry: bool = False,
                  preserve_sharp: bool = True,
                  n_field_iters: int = 20,
-                 n_cg_iters: int = 800):
+                 n_cg_iters: int = 800,
+                 guide_strokes=None,
+                 guide_radius: float = 0.0):
+    """Remesh ``sculpt_obj`` into quads following the cross-field.
+
+    ``guide_strokes`` is an optional list of world-space polylines (each a
+    ``(k, 3)`` point sequence).  Vertices near a stroke get their field
+    orientation pinned to the stroke tangent, so the output edge loops
+    follow the artist's sketch.  ``guide_radius <= 0`` picks an automatic
+    radius proportional to the expected quad size.
+    """
     import bpy, bmesh as _bm, time
 
-    _log.info("Field remesh: target=%d quads", target_faces)
+    _log.info("Field remesh: target=%d quads, %d guide strokes",
+              target_faces, len(guide_strokes or ()))
     t0 = time.time()
 
     # 1. Triangulate ---------------------------------------------------------
@@ -110,6 +121,18 @@ def field_remesh(sculpt_obj, target_faces: int,
         # that alignment outward.  This is equivalent to ZRemesher guide curves
         # but fully automatic — no user painting required.
         theta_init, fixed = _apply_sharp_edge_theta(V, F, Fn, Tv, Bv, theta_init)
+    if guide_strokes:
+        # User-sketched flow guides.  Applied after the sharp-edge pass so a
+        # deliberate stroke overrides an auto-detected feature where they
+        # overlap.
+        from .guides import auto_guide_radius, stroke_theta_constraints
+
+        radius = guide_radius if guide_radius > 0.0 else auto_guide_radius(
+            float(areas.sum()), target_faces
+        )
+        theta_init, fixed = stroke_theta_constraints(
+            V, Nv, Tv, Bv, guide_strokes, radius, theta=theta_init, fixed=fixed
+        )
     theta = _orientation_field_jacobi(
         theta_init, Tv, Bv, ei, ej, rho, fixed, n_v, n_field_iters
     )
