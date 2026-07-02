@@ -125,6 +125,7 @@ class MELIORA_PT_main(Panel):
             gcol.use_property_split = True
             gcol.use_property_decorate = False
             gcol.prop(props, "guide_radius")
+            gcol.prop(props, "snap_to_guides")
 
             layout.separator(factor=0.5)
             big = layout.row()

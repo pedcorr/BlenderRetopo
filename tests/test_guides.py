@@ -39,6 +39,18 @@ def _angles_equal_mod_quarter_pi(a: float, b: float) -> bool:
     return min(d, math.pi / 2 - d) < 1e-6
 
 
+def _grid_quad_edges(n: int):
+    """Unique edges of the n×n grid produced by ``_flat_grid`` (row-major)."""
+    edges = []
+    for j in range(n):
+        for i in range(n - 1):
+            edges.append((j * n + i, j * n + i + 1))
+    for j in range(n - 1):
+        for i in range(n):
+            edges.append((j * n + i, (j + 1) * n + i))
+    return np.array(edges, dtype=np.int64)
+
+
 # ---------------------------------------------------------------------------
 # resample_stroke
 # ---------------------------------------------------------------------------
@@ -172,6 +184,115 @@ class TestAutoGuideRadius:
 
     def test_guards_degenerate_inputs(self):
         assert guides.auto_guide_radius(0.0, 0) > 0.0
+
+
+# ---------------------------------------------------------------------------
+# snap_loops_to_strokes — exact edge-path snapping
+# ---------------------------------------------------------------------------
+
+
+class TestSnapLoopsToStrokes:
+    # Grid spacing is 0.2 (11 verts across [-1, 1]).
+
+    def test_row_snaps_exactly_onto_offset_stroke(self):
+        V, _, _, _ = _flat_grid(n=11)
+        E = _grid_quad_edges(11)
+        stroke = [[-1.0, 0.03, 0.0], [1.0, 0.03, 0.0]]
+        V_out, snapped = guides.snap_loops_to_strokes(V, E, [stroke], radius=0.1)
+
+        # The full y=0 row (11 verts) is the nearest chain and snaps onto y=0.03.
+        row = np.where(np.abs(V[:, 1]) < 1e-9)[0]
+        assert set(snapped) == set(row)
+        assert np.allclose(V_out[row, 1], 0.03)
+        assert np.allclose(V_out[row, 0], V[row, 0])  # x preserved along the line
+        # Everything else untouched.
+        others = np.setdiff1d(np.arange(len(V)), row)
+        assert np.allclose(V_out[others], V[others])
+
+    def test_single_monotone_chain_no_parallel_loop_collapse(self):
+        V, _, _, _ = _flat_grid(n=11)
+        E = _grid_quad_edges(11)
+        # Stroke exactly between two rows: with a band radius that includes
+        # both, only ONE chain may snap — otherwise the rows collapse together.
+        stroke = [[-1.0, 0.1, 0.0], [1.0, 0.1, 0.0]]
+        V_out, snapped = guides.snap_loops_to_strokes(V, E, [stroke], radius=0.15)
+        assert len(snapped) > 0
+        snapped_rows = {round(float(V[v, 1]), 6) for v in snapped}
+        assert len(snapped_rows) == 1
+        assert np.allclose(V_out[snapped, 1], 0.1)
+
+    def test_diagonal_stroke_staircase_lands_on_line(self):
+        V, _, _, _ = _flat_grid(n=11)
+        E = _grid_quad_edges(11)
+        stroke = [[-1.0, -1.0, 0.0], [1.0, 1.0, 0.0]]
+        V_out, snapped = guides.snap_loops_to_strokes(V, E, [stroke], radius=0.2)
+        assert len(snapped) >= 11
+        # Every snapped vertex lies exactly on the diagonal after snapping.
+        d = np.abs(V_out[snapped, 0] - V_out[snapped, 1]) / math.sqrt(2)
+        assert float(d.max()) < 1e-9
+        assert np.allclose(V_out[snapped, 2], 0.0)
+
+    def test_walk_restarts_past_gaps(self):
+        # Band radius so tight that only exact-diagonal vertices qualify.
+        # They are not graph-adjacent (no diagonal edges in a grid), so the
+        # walk must restart at every vertex — all of them still get snapped.
+        V, _, _, _ = _flat_grid(n=11)
+        E = _grid_quad_edges(11)
+        stroke = [[-1.0, -1.0, 0.0], [1.0, 1.0, 0.0]]
+        V_out, snapped = guides.snap_loops_to_strokes(V, E, [stroke], radius=0.05)
+        diagonal = np.where(np.abs(V[:, 0] - V[:, 1]) < 1e-9)[0]
+        assert set(snapped) == set(diagonal)
+        assert np.allclose(V_out, V)  # already on the stroke — no movement
+
+    def test_far_stroke_is_a_noop(self):
+        V, _, _, _ = _flat_grid(n=5)
+        E = _grid_quad_edges(5)
+        stroke = [[10.0, 10.0, 0.0], [12.0, 10.0, 0.0]]
+        V_out, snapped = guides.snap_loops_to_strokes(V, E, [stroke], radius=0.1)
+        assert len(snapped) == 0
+        assert np.allclose(V_out, V)
+
+    def test_degenerate_inputs(self):
+        V, _, _, _ = _flat_grid(n=5)
+        E = _grid_quad_edges(5)
+        stroke = [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
+        _v, snapped = guides.snap_loops_to_strokes(V, E, [stroke], radius=0.0)
+        assert len(snapped) == 0
+        _v, snapped = guides.snap_loops_to_strokes(V, E, [], radius=0.1)
+        assert len(snapped) == 0
+        _v, snapped = guides.snap_loops_to_strokes(V, np.zeros((0, 2), int), [stroke], radius=0.1)
+        assert len(snapped) == 0
+
+
+# ---------------------------------------------------------------------------
+# relax_around
+# ---------------------------------------------------------------------------
+
+
+class TestRelaxAround:
+    def test_snapped_fixed_ring_moves(self):
+        V, _, _, _ = _flat_grid(n=11)
+        E = _grid_quad_edges(11)
+        stroke = [[-1.0, 0.07, 0.0], [1.0, 0.07, 0.0]]
+        V_snap, snapped = guides.snap_loops_to_strokes(V, E, [stroke], radius=0.1)
+        assert len(snapped) > 0
+
+        V_relaxed = guides.relax_around(V_snap, E, snapped)
+        # Snapped chain stays exactly on the stroke.
+        assert np.allclose(V_relaxed[snapped], V_snap[snapped])
+        # 1-ring neighbours moved toward the displaced chain.
+        ring_row = np.where(np.abs(V[:, 1] - 0.2) < 1e-9)[0]
+        interior = [v for v in ring_row if 0.3 > abs(V[v, 0])]
+        assert not np.allclose(V_relaxed[interior], V_snap[interior])
+        # Vertices far from the chain are untouched.
+        far = np.where(np.abs(V[:, 1]) > 0.45)[0]
+        assert np.allclose(V_relaxed[far], V_snap[far])
+
+    def test_empty_snap_is_noop(self):
+        V, _, _, _ = _flat_grid(n=5)
+        E = _grid_quad_edges(5)
+        out = guides.relax_around(V, E, np.zeros(0, dtype=np.int64))
+        assert np.allclose(out, V)
 
 
 # ---------------------------------------------------------------------------

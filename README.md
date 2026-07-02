@@ -23,6 +23,14 @@ constraints still apply; explicit strokes override them where they
 overlap. *Guide Radius = 0* picks 1.5× the expected quad size
 automatically.
 
+With **Exact Snap** enabled (the default), a post-pass turns each
+stroke into a literal edge path: the extracted quad mesh's nearest
+edge chain is found by a greedy monotone walk along the stroke
+(single-chain, so parallel loops never collapse together), those
+vertices are snapped onto the stroke polyline, and their 1-ring
+neighbours are Laplacian-relaxed to absorb the distortion before the
+final shrinkwrap. Disable it for a softer, flow-only influence.
+
 Strokes are stored in the scene (they survive save/reload), drawn as
 orange overlays, and capped/validated on load (`guides.py`). The plain
 **Remesh** button still uses Blender's native QuadriFlow, which ignores

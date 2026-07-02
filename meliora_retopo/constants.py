@@ -87,6 +87,10 @@ GUIDE_RESAMPLE_FACTOR = 0.5        # stroke resample spacing = factor × influen
 GUIDE_FIELD_ITERATIONS = 60        # Jacobi passes for guided remesh (propagates strokes)
 MAX_GUIDE_STROKES = 256            # serialization cap (scene property is user data)
 MAX_GUIDE_POINTS_PER_STROKE = 4096
+# Exact loop snapping — pull the nearest extracted edge chain onto each stroke.
+GUIDE_SNAP_EDGE_FACTOR = 0.7       # snap band radius = factor × mean quad edge length
+GUIDE_SNAP_RELAX_ITERATIONS = 2    # Laplacian passes on the snapped chain's 1-ring
+GUIDE_SNAP_RELAX_FACTOR = 0.5      # per-pass relax strength toward neighbour centroid
 
 # ---------------------------------------------------------------------------
 # Semantic patch injection

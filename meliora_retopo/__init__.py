@@ -132,6 +132,15 @@ def _build_property_group():
             description="Draw flow guide strokes in the viewport.",
             default=True,
         )
+        snap_to_guides: BoolProperty(  # type: ignore[valid-type]
+            name="Exact Snap",
+            description=(
+                "After guided remesh, snap the nearest edge loop exactly onto "
+                "each guide stroke (and relax the surrounding quads). "
+                "Disable for a softer, flow-only influence."
+            ),
+            default=True,
+        )
         guide_strokes_json: StringProperty(  # type: ignore[valid-type]
             name="Guide Strokes",
             description="Serialized flow guide strokes (internal).",

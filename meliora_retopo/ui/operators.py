@@ -1273,6 +1273,32 @@ class MELIORA_OT_guided_remesh(Operator):
             if n_bridged:
                 _log.info("Bridged %d boundary loop pair(s).", n_bridged)
 
+            # --- Exact loop snap: pull the nearest edge chain onto each stroke ---
+            n_snapped = 0
+            if strokes and props.snap_to_guides:
+                import numpy as _np
+
+                me = retopo_obj.data
+                nv, ne = len(me.vertices), len(me.edges)
+                if nv and ne:
+                    coords = _np.empty(nv * 3, dtype=_np.float64)
+                    me.vertices.foreach_get("co", coords)
+                    edge_arr = _np.empty(ne * 2, dtype=_np.int32)
+                    me.edges.foreach_get("vertices", edge_arr)
+                    edge_arr = edge_arr.reshape(-1, 2)
+
+                    snap_radius = mean_edge * constants.GUIDE_SNAP_EDGE_FACTOR
+                    v_new, snapped = guides_mod.snap_loops_to_strokes(
+                        coords.reshape(-1, 3), edge_arr, strokes, snap_radius
+                    )
+                    n_snapped = len(snapped)
+                    if n_snapped:
+                        v_new = guides_mod.relax_around(v_new, edge_arr, snapped)
+                        me.vertices.foreach_set("co", v_new.ravel())
+                        me.update()
+
+            wm.progress_update(80)
+
             # --- Snap to the sculpt surface ---
             sw = retopo_obj.modifiers.new("_MelioraGuideSnap", "SHRINKWRAP")
             sw.target = sculpt
@@ -1308,10 +1334,11 @@ class MELIORA_OT_guided_remesh(Operator):
 
             n_faces = len(retopo_obj.data.polygons)
             level = "INFO" if open_edges == 0 else "WARNING"
+            snap_note = f", {n_snapped} verts snapped to guides" if n_snapped else ""
             self.report(
                 {level},
                 f"Guided remesh: {n_faces} faces {face_types}, "
-                f"{len(strokes)} guides, {open_edges} open edges, {nm_verts} NM verts.",
+                f"{len(strokes)} guides{snap_note}, {open_edges} open edges, {nm_verts} NM verts.",
             )
             wm.progress_update(100)
             return {"FINISHED"}
