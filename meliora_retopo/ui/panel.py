@@ -388,7 +388,7 @@ class MELIORA_PT_about(Panel):
         layout = self.layout
         col = layout.column(align=True)
         col.scale_y = 0.85
-        col.label(text="Meliora Retopo v2.0", icon="INFO")
+        col.label(text="Meliora Retopo v2.1", icon="INFO")
         col.label(text="Hybrid semantic + field retopology")
         col.separator(factor=0.5)
         col.label(text="QuadriFlow mode:", icon="MOD_REMESH")

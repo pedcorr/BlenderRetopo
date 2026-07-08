@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 
 id = "meliora_retopo"
-version = "2.0.0"
+version = "2.1.0"
 name = "Meliora Retopo"
-tagline = "Hybrid semantic + field automatic retopology from sculpts"
+tagline = "Auto retopology with sketchable edge-flow guides"
 maintainer = "Meliora Group <support@meliora.example>"
 type = "add-on"
 
@@ -14,7 +14,7 @@ blender_version_min = "4.2.0"
 
 license = ["SPDX:GPL-2.0-or-later"]
 tags = ["Mesh"]
-website = ""
+website = "https://github.com/pedcorr/BlenderRetopo"
 copyright = ["2026 Meliora Group"]
 
 # No bundled wheels — the only external dependency is numpy, which
