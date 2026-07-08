@@ -36,6 +36,7 @@ from .. import (
     semantic_detector,
     stitcher,
 )
+from ..compat import ensure_object_mode
 from ..logging_setup import get_logger
 from ..security import SecurityError
 
@@ -225,6 +226,7 @@ class MELIORA_OT_analyze_mesh(Operator):
         wm = context.window_manager
 
         try:
+            ensure_object_mode()
             wm.progress_begin(0, 100)
             wm.progress_update(5)
             normalize.ensure_correct_normals(sculpt)
@@ -299,6 +301,7 @@ class MELIORA_OT_build_retopo(Operator):
         patch_objects: list = []
 
         try:
+            ensure_object_mode()
             wm.progress_begin(0, 100)
             sandbox_root = library_mod.library_sandbox_root(library)
             total = max(1, len(mf))
@@ -387,6 +390,7 @@ class MELIORA_OT_finalize(Operator):
         patch_objects = runtime.get("patch_objects", [])
 
         try:
+            ensure_object_mode()
             retopo_obj = stitcher.finalize_retopo(
                 seam_graph, patch_objects, props.sculpt_object, props.merge_distance
             )
@@ -613,6 +617,7 @@ class MELIORA_OT_quadriflow_remesh(Operator):
         wm = context.window_manager
 
         try:
+            ensure_object_mode()
             wm.progress_begin(0, 100)
             wm.progress_update(5)
 
@@ -775,6 +780,7 @@ class MELIORA_OT_inject_semantic_patches(Operator):
 
         wm = context.window_manager
         try:
+            ensure_object_mode()
             wm.progress_begin(0, 100)
             wm.progress_update(10)
 
@@ -928,6 +934,7 @@ class MELIORA_OT_bridge_open_loops(Operator):
         retopo  = bpy.data.objects.get("MelioraRetopo_Result")
         thresh  = props.bridge_threshold
 
+        ensure_object_mode()
         bm = _bm2.new()
         bm.from_mesh(retopo.data)
         bm.edges.ensure_lookup_table()
@@ -1223,6 +1230,7 @@ class MELIORA_OT_guided_remesh(Operator):
         wm = context.window_manager
 
         try:
+            ensure_object_mode()
             wm.progress_begin(0, 100)
             wm.progress_update(5)
 

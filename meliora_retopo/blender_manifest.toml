@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "meliora_retopo"
-version = "2.1.0"
+version = "2.1.1"
 name = "Meliora Retopo"
 tagline = "Auto retopology with sketchable edge-flow guides"
 maintainer = "Meliora Group <support@meliora.example>"
