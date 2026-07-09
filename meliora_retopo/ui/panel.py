@@ -102,10 +102,44 @@ class MELIORA_PT_main(Panel):
             row2.prop(props, "use_symmetry",     toggle=True)
             row2.prop(props, "use_preserve_sharp", toggle=True)
 
+            # ---- Flow guides (RetopoSketch-style edge-flow control) --------
+            from .operators import get_guide_strokes
+            strokes = get_guide_strokes(context.scene)
+
+            layout.separator(factor=0.3)
+            gbox = layout.box()
+            ghead = gbox.row(align=True)
+            ghead.label(
+                text=f"Flow Guides ({len(strokes)})" if strokes else "Flow Guides",
+                icon="GREASEPENCIL",
+            )
+            ghead.prop(props, "show_guides", text="", icon="HIDE_OFF" if props.show_guides else "HIDE_ON")
+            grow = gbox.row(align=True)
+            grow.operator("meliora.draw_guide", text="Draw", icon="GREASEPENCIL")
+            if strokes:
+                op_last = grow.operator("meliora.clear_guides", text="", icon="LOOP_BACK")
+                op_last.only_last = True
+                op_all = grow.operator("meliora.clear_guides", text="", icon="X")
+                op_all.only_last = False
+            gcol = gbox.column(align=True)
+            gcol.use_property_split = True
+            gcol.use_property_decorate = False
+            gcol.prop(props, "guide_radius")
+            gcol.prop(props, "snap_to_guides")
+
             layout.separator(factor=0.5)
             big = layout.row()
             big.scale_y = 2.0
-            big.operator("meliora.quadriflow_remesh", text="Remesh", icon="MOD_REMESH")
+            if strokes:
+                big.operator("meliora.guided_remesh", text="Remesh (Guided)", icon="MOD_REMESH")
+                alt = layout.row()
+                alt.operator(
+                    "meliora.quadriflow_remesh",
+                    text="Remesh (QuadriFlow — ignores guides)",
+                    icon="MOD_REMESH",
+                )
+            else:
+                big.operator("meliora.quadriflow_remesh", text="Remesh", icon="MOD_REMESH")
 
             # Show patch-injection controls + status once a result mesh exists
             retopo = bpy.data.objects.get("MelioraRetopo_Result")
@@ -354,11 +388,13 @@ class MELIORA_PT_about(Panel):
         layout = self.layout
         col = layout.column(align=True)
         col.scale_y = 0.85
-        col.label(text="Meliora Retopo v2.0", icon="INFO")
+        col.label(text="Meliora Retopo v2.1", icon="INFO")
         col.label(text="Hybrid semantic + field retopology")
         col.separator(factor=0.5)
         col.label(text="QuadriFlow mode:", icon="MOD_REMESH")
         col.label(text=" Remesh → all-quad, any mesh")
+        col.label(text=" Draw → sketch flow guides;")
+        col.label(text="   Remesh (Guided) follows them")
         col.label(text=" Inject Patches → joints, eye,")
         col.label(text="   mouth, limb caps auto-detected")
         col.label(text=" Bridge Pairs → close outlet rings")

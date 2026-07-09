@@ -11,7 +11,7 @@ from __future__ import annotations
 # Addon identity
 # ---------------------------------------------------------------------------
 ADDON_NAME = "meliora_retopo"
-ADDON_VERSION = (2, 0, 0)
+ADDON_VERSION = (2, 1, 2)
 PIPELINE_DATA_KEY = "meliora_pipeline_data"
 
 # ---------------------------------------------------------------------------
@@ -80,8 +80,18 @@ CROSS_FIELD_DIST_POWER = 2.0
 EPSILON = 1e-6
 
 # ---------------------------------------------------------------------------
-# Security limits — caps on user-supplied data to prevent resource exhaustion
+# Flow guide strokes
 # ---------------------------------------------------------------------------
+GUIDE_RADIUS_QUAD_FACTOR = 1.5     # auto influence radius = factor × quad edge length
+GUIDE_RESAMPLE_FACTOR = 0.5        # stroke resample spacing = factor × influence radius
+GUIDE_FIELD_ITERATIONS = 60        # Jacobi passes for guided remesh (propagates strokes)
+MAX_GUIDE_STROKES = 256            # serialization cap (scene property is user data)
+MAX_GUIDE_POINTS_PER_STROKE = 4096
+# Exact loop snapping — pull the nearest extracted edge chain onto each stroke.
+GUIDE_SNAP_EDGE_FACTOR = 0.7       # snap band radius = factor × mean quad edge length
+GUIDE_SNAP_RELAX_ITERATIONS = 2    # Laplacian passes on the snapped chain's 1-ring
+GUIDE_SNAP_RELAX_FACTOR = 0.5      # per-pass relax strength toward neighbour centroid
+
 # ---------------------------------------------------------------------------
 # Semantic patch injection
 # ---------------------------------------------------------------------------

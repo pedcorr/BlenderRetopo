@@ -3,6 +3,40 @@
 Hybrid semantic + field automatic retopology for Blender 4.x.
 Implements the pipeline described in [`MELIORA_RETOPO_SPEC.md`](MELIORA_RETOPO_SPEC.md).
 
+## Flow guides — sketch the edge flow
+
+Auto-retopo like ZRemesher, plus manual flow control like RetopoSketch:
+draw strokes directly on the sculpt and the quad flow follows them.
+
+1. Pick the sculpt in the N-panel, switch to **QuadriFlow** mode.
+2. Click **Draw** under *Flow Guides*. LMB-drag sketches a stroke on the
+   surface (orbit freely with MMB while drawing); `Backspace`/`X` removes
+   the last stroke; `RMB`/`Esc` finishes.
+3. Press **Remesh (Guided)**.
+
+Guided remeshing runs the built-in cross-field solver
+(`field_remesh.py`): every vertex within *Guide Radius* of a stroke has
+its 4-RoSy orientation pinned to the stroke tangent (nearest stroke
+wins), and the Jacobi smoother propagates that alignment across the
+surface — so edge loops turn to follow the sketch. Sharp-edge
+constraints still apply; explicit strokes override them where they
+overlap. *Guide Radius = 0* picks 1.5× the expected quad size
+automatically.
+
+With **Exact Snap** enabled (the default), a post-pass turns each
+stroke into a literal edge path: the extracted quad mesh's nearest
+edge chain is found by a greedy monotone walk along the stroke
+(single-chain, so parallel loops never collapse together), those
+vertices are snapped onto the stroke polyline, and their 1-ring
+neighbours are Laplacian-relaxed to absorb the distortion before the
+final shrinkwrap. Disable it for a softer, flow-only influence.
+
+Strokes are stored in the scene (they survive save/reload), drawn as
+orange overlays, and capped/validated on load (`guides.py`). The plain
+**Remesh** button still uses Blender's native QuadriFlow, which ignores
+guides but is the more battle-tested solver when you don't need flow
+control.
+
 ## Blender version support
 
 | Blender | Status | Python | Install path |
@@ -75,6 +109,9 @@ meliora_retopo/
 ├── sampler.py            — per-face sampling + vertex-group voting
 ├── coverage.py           — Fibonacci sphere + blind-spot resolution
 ├── field.py              — transport frames, cross-field, curvature, sharp edges
+├── field_remesh.py       — cross-field quad remesher (guided remesh backend)
+├── guides.py             — flow guide strokes: resampling, field constraints
+
 ├── classifier.py         — PartStats + primitive type
 ├── medial.py             — curved spine + bend points
 ├── library.py            — sandboxed loader + append guard
@@ -91,7 +128,7 @@ meliora_retopo/
 
 ## Tests
 
-The pure-Python modules (`field`, `patch_solver`, `security`) ship with
+The pure-Python modules (`field`, `guides`, `patch_solver`, `security`) ship with
 a pytest suite that runs without Blender:
 
 ```

@@ -162,6 +162,24 @@ def join_objects(active, others: Iterable) -> None:
         bpy.ops.object.join()
 
 
+def ensure_object_mode() -> None:
+    """Leave Edit/Sculpt/whatever mode so object-level operators can run.
+
+    Operators like ``select_all``, ``duplicate`` and ``modifier_apply``
+    poll for Object Mode; a user coming straight from sculpting (the
+    normal retopo workflow!) would otherwise get a cryptic
+    "poll() failed, context is incorrect" error.
+    """
+    import bpy  # type: ignore
+
+    obj = getattr(bpy.context, "active_object", None)
+    if obj is not None and obj.mode != "OBJECT":
+        try:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        except Exception as exc:
+            _log.warning("Could not switch to Object Mode: %s", exc)
+
+
 def mode_set_on(obj, mode: str) -> None:
     """Switch ``obj`` into ``mode`` regardless of current active state."""
     import bpy  # type: ignore

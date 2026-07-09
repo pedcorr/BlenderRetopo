@@ -18,7 +18,7 @@ class-body time; with deferred evaluation they're stringified and
 bl_info = {
     "name":        "Meliora Retopo",
     "author":      "Meliora Group",
-    "version":     (2, 0, 0),
+    "version":     (2, 1, 2),
     "blender":     (4, 0, 0),
     "location":    "View3D > N-Panel > Meliora Retopo",
     "description": "Hybrid semantic+field automatic retopology from sculpts.",
@@ -116,6 +116,36 @@ def _build_property_group():
                 "for them to be considered a bridge pair."
             ),
             default=1.0, min=0.01, max=10.0, precision=2, step=10, unit="LENGTH",
+        )
+
+        # --- Flow guide settings ----------------------------------------------
+        guide_radius: FloatProperty(  # type: ignore[valid-type]
+            name="Guide Radius",
+            description=(
+                "Influence radius of flow guide strokes on the orientation field. "
+                "0 = automatic (1.5× the expected quad edge length)."
+            ),
+            default=0.0, min=0.0, max=10.0, precision=3, step=1, unit="LENGTH",
+        )
+        show_guides: BoolProperty(  # type: ignore[valid-type]
+            name="Show Guides",
+            description="Draw flow guide strokes in the viewport.",
+            default=True,
+        )
+        snap_to_guides: BoolProperty(  # type: ignore[valid-type]
+            name="Exact Snap",
+            description=(
+                "After guided remesh, snap the nearest edge loop exactly onto "
+                "each guide stroke (and relax the surrounding quads). "
+                "Disable for a softer, flow-only influence."
+            ),
+            default=True,
+        )
+        guide_strokes_json: StringProperty(  # type: ignore[valid-type]
+            name="Guide Strokes",
+            description="Serialized flow guide strokes (internal).",
+            default="[]",
+            options={"HIDDEN"},
         )
 
         library_path: StringProperty(  # type: ignore[valid-type]

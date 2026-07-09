@@ -20,8 +20,10 @@ from bpy.props import BoolProperty, StringProperty  # type: ignore
 from bpy.types import Operator  # type: ignore
 
 from .. import (
+    constants,
     coverage,
     deformer,
+    guides as guides_mod,
     library as library_mod,
     loop_finder,
     manifest as manifest_mod,
@@ -34,6 +36,7 @@ from .. import (
     semantic_detector,
     stitcher,
 )
+from ..compat import ensure_object_mode
 from ..logging_setup import get_logger
 from ..security import SecurityError
 
@@ -159,6 +162,36 @@ def _get_runtime(scene) -> dict:
     return _RUNTIME.setdefault(scene.name, {})
 
 
+# ---------------------------------------------------------------------------
+# Guide stroke storage — runtime list + JSON persistence in the scene
+# ---------------------------------------------------------------------------
+
+
+def get_guide_strokes(scene) -> list:
+    """Committed guide strokes for ``scene`` (world-space point lists).
+
+    Lazily rehydrated from the scene's JSON property so strokes survive
+    a file save/reload and an addon re-register.
+    """
+    rt = _get_runtime(scene)
+    strokes = rt.get("guide_strokes")
+    if strokes is None:
+        props = getattr(scene, "meliora_retopo", None)
+        strokes = guides_mod.strokes_from_json(
+            props.guide_strokes_json if props else "[]"
+        )
+        rt["guide_strokes"] = strokes
+    return strokes
+
+
+def set_guide_strokes(scene, strokes: list) -> None:
+    rt = _get_runtime(scene)
+    rt["guide_strokes"] = strokes
+    props = getattr(scene, "meliora_retopo", None)
+    if props is not None:
+        props.guide_strokes_json = guides_mod.strokes_to_json(strokes)
+
+
 def _props(context):
     return context.scene.meliora_retopo
 
@@ -193,6 +226,7 @@ class MELIORA_OT_analyze_mesh(Operator):
         wm = context.window_manager
 
         try:
+            ensure_object_mode()
             wm.progress_begin(0, 100)
             wm.progress_update(5)
             normalize.ensure_correct_normals(sculpt)
@@ -267,6 +301,7 @@ class MELIORA_OT_build_retopo(Operator):
         patch_objects: list = []
 
         try:
+            ensure_object_mode()
             wm.progress_begin(0, 100)
             sandbox_root = library_mod.library_sandbox_root(library)
             total = max(1, len(mf))
@@ -355,6 +390,7 @@ class MELIORA_OT_finalize(Operator):
         patch_objects = runtime.get("patch_objects", [])
 
         try:
+            ensure_object_mode()
             retopo_obj = stitcher.finalize_retopo(
                 seam_graph, patch_objects, props.sculpt_object, props.merge_distance
             )
@@ -581,6 +617,7 @@ class MELIORA_OT_quadriflow_remesh(Operator):
         wm = context.window_manager
 
         try:
+            ensure_object_mode()
             wm.progress_begin(0, 100)
             wm.progress_update(5)
 
@@ -743,6 +780,7 @@ class MELIORA_OT_inject_semantic_patches(Operator):
 
         wm = context.window_manager
         try:
+            ensure_object_mode()
             wm.progress_begin(0, 100)
             wm.progress_update(10)
 
@@ -896,6 +934,7 @@ class MELIORA_OT_bridge_open_loops(Operator):
         retopo  = bpy.data.objects.get("MelioraRetopo_Result")
         thresh  = props.bridge_threshold
 
+        ensure_object_mode()
         bm = _bm2.new()
         bm.from_mesh(retopo.data)
         bm.edges.ensure_lookup_table()
@@ -978,12 +1017,372 @@ class MELIORA_OT_bridge_open_loops(Operator):
 
 
 # ---------------------------------------------------------------------------
+# meliora.draw_guide — modal flow-guide sketching
+# ---------------------------------------------------------------------------
+
+
+class MELIORA_OT_draw_guide(Operator):
+    """Sketch flow guide strokes on the sculpt surface.
+
+    Modal operator: LMB-drag draws a stroke projected onto the sculpt,
+    Backspace/X removes the last stroke, RMB/Esc/Enter finishes.
+    Strokes constrain the orientation field during Remesh (Guided) so the
+    output edge loops follow the sketch — the RetopoSketch workflow.
+    """
+
+    bl_idname = "meliora.draw_guide"
+    bl_label = "Draw Flow Guides"
+    bl_options = {"REGISTER", "UNDO"}
+
+    # Minimum mouse travel (pixels) between stroke samples.
+    _SAMPLE_PX = 4.0
+
+    @classmethod
+    def poll(cls, context):
+        props = context.scene.meliora_retopo
+        return (
+            props.sculpt_object is not None
+            and props.sculpt_object.type == "MESH"
+            and context.area is not None
+            and context.area.type == "VIEW_3D"
+        )
+
+    def invoke(self, context, event):
+        if context.region_data is None:
+            self.report({"ERROR"}, "Draw guides from a 3D viewport.")
+            return {"CANCELLED"}
+        self._drawing = False
+        self._stroke: list = []
+        self._last_px = (0.0, 0.0)
+        # Capture the invoking area/region: context.area follows the cursor
+        # during the modal and may become None or a non-VIEW_3D area, which
+        # would break header/redraw calls.
+        self._area = context.area
+        self._region = context.region
+        rt = _get_runtime(context.scene)
+        rt["guide_stroke_active"] = None
+        context.window_manager.modal_handler_add(self)
+        context.window.cursor_modal_set("PAINT_BRUSH")
+        self._area.header_text_set(
+            "Flow Guides — LMB drag: draw stroke · Backspace: remove last · RMB/Esc: done"
+        )
+        self._redraw()
+        return {"RUNNING_MODAL"}
+
+    def _redraw(self) -> None:
+        if self._area is not None:
+            self._area.tag_redraw()
+
+    def _raycast(self, context, event):
+        """World-space hit point of the mouse ray on the sculpt, or None."""
+        from bpy_extras import view3d_utils  # type: ignore
+
+        region, rv3d = context.region, context.region_data
+        coord = (event.mouse_region_x, event.mouse_region_y)
+        try:
+            origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, coord)
+            direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, coord)
+        except Exception:
+            return None
+
+        obj = _props(context).sculpt_object
+        depsgraph = context.evaluated_depsgraph_get()
+        obj_eval = obj.evaluated_get(depsgraph)
+        mw_inv = obj.matrix_world.inverted()
+        origin_local = mw_inv @ origin
+        dir_local = mw_inv.to_3x3() @ direction
+        hit, loc, _normal, _fidx = obj_eval.ray_cast(origin_local, dir_local)
+        if not hit:
+            return None
+        loc_world = obj.matrix_world @ loc
+        return (loc_world.x, loc_world.y, loc_world.z)
+
+    def _commit_stroke(self, context) -> None:
+        if len(self._stroke) >= 2:
+            strokes = list(get_guide_strokes(context.scene))
+            strokes.append(self._stroke)
+            set_guide_strokes(context.scene, strokes)
+        self._stroke = []
+        self._drawing = False
+        _get_runtime(context.scene)["guide_stroke_active"] = None
+
+    def _finish(self, context):
+        self._commit_stroke(context)
+        context.window.cursor_modal_restore()
+        if self._area is not None:
+            self._area.header_text_set(None)
+        self._redraw()
+        n = len(get_guide_strokes(context.scene))
+        self.report({"INFO"}, f"{n} guide stroke(s).")
+        return {"FINISHED"}
+
+    def modal(self, context, event):
+        # Let viewport navigation through so the artist can orbit mid-session.
+        if event.type in {"MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE"} or (
+            event.type == "MOUSEMOVE" and not self._drawing
+        ):
+            return {"PASS_THROUGH"}
+
+        # Undo/redo chords (Ctrl+Z on Windows/Linux, Cmd+Z on macOS) must
+        # reach Blender, not be swallowed as a stroke-removal keystroke.
+        if event.ctrl or event.oskey:
+            return {"PASS_THROUGH"}
+
+        if event.type == "LEFTMOUSE":
+            if event.value == "PRESS":
+                region = self._region if self._region is not None else context.region
+                if region is None or not (
+                    0 <= event.mouse_region_x <= region.width
+                    and 0 <= event.mouse_region_y <= region.height
+                ):
+                    return {"PASS_THROUGH"}
+                pt = self._raycast(context, event)
+                if pt is not None:
+                    self._drawing = True
+                    self._stroke = [pt]
+                    self._last_px = (event.mouse_region_x, event.mouse_region_y)
+                    _get_runtime(context.scene)["guide_stroke_active"] = self._stroke
+                    self._redraw()
+            elif event.value == "RELEASE" and self._drawing:
+                self._commit_stroke(context)
+                self._redraw()
+            return {"RUNNING_MODAL"}
+
+        if event.type == "MOUSEMOVE" and self._drawing:
+            dx = event.mouse_region_x - self._last_px[0]
+            dy = event.mouse_region_y - self._last_px[1]
+            if dx * dx + dy * dy >= self._SAMPLE_PX * self._SAMPLE_PX:
+                pt = self._raycast(context, event)
+                self._last_px = (event.mouse_region_x, event.mouse_region_y)
+                if pt is not None:
+                    self._stroke.append(pt)
+                    self._redraw()
+            return {"RUNNING_MODAL"}
+
+        # Remove the last committed stroke (bare Backspace/X, no modifiers).
+        if event.type in {"BACK_SPACE", "X"} and event.value == "PRESS":
+            strokes = list(get_guide_strokes(context.scene))
+            if strokes:
+                strokes.pop()
+                set_guide_strokes(context.scene, strokes)
+                self._redraw()
+            return {"RUNNING_MODAL"}
+
+        if event.type in {"RIGHTMOUSE", "ESC", "RET"}:
+            return self._finish(context)
+
+        return {"RUNNING_MODAL"}
+
+
+# ---------------------------------------------------------------------------
+# meliora.clear_guides
+# ---------------------------------------------------------------------------
+
+
+class MELIORA_OT_clear_guides(Operator):
+    """Remove flow guide strokes (all, or just the most recent)."""
+
+    bl_idname = "meliora.clear_guides"
+    bl_label = "Clear Guides"
+    bl_options = {"REGISTER", "UNDO"}
+
+    only_last: BoolProperty(  # type: ignore[valid-type]
+        name="Only Last",
+        description="Remove only the most recent stroke.",
+        default=False,
+    )
+
+    @classmethod
+    def poll(cls, context):
+        return bool(get_guide_strokes(context.scene))
+
+    def execute(self, context):
+        strokes = list(get_guide_strokes(context.scene))
+        if self.only_last:
+            strokes.pop()
+        else:
+            strokes = []
+        set_guide_strokes(context.scene, strokes)
+        for area in context.screen.areas:
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
+        self.report({"INFO"}, f"{len(strokes)} guide stroke(s) remaining.")
+        return {"FINISHED"}
+
+
+# ---------------------------------------------------------------------------
+# meliora.guided_remesh — custom field remesh honoring guide strokes
+# ---------------------------------------------------------------------------
+
+
+class MELIORA_OT_guided_remesh(Operator):
+    """Remesh with the built-in cross-field solver, following flow guides.
+
+    Unlike QuadriFlow (which accepts no constraints), the built-in field
+    remesher pins the orientation field along sketched guide strokes and
+    sharp edges, so the resulting edge loops follow the artist's intent.
+    Works without strokes too — it then behaves like a plain field remesh.
+    """
+
+    bl_idname = "meliora.guided_remesh"
+    bl_label = "Remesh (Guided)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        props = context.scene.meliora_retopo
+        return props.sculpt_object is not None and props.sculpt_object.type == "MESH"
+
+    def execute(self, context):
+        import bmesh as _bm2
+        import collections as _col
+
+        from .. import field_remesh as field_remesh_mod
+        from ..compat import apply_modifier
+
+        props = _props(context)
+        sculpt = props.sculpt_object
+        strokes = get_guide_strokes(context.scene)
+        wm = context.window_manager
+
+        try:
+            ensure_object_mode()
+            wm.progress_begin(0, 100)
+            wm.progress_update(5)
+
+            mesh = field_remesh_mod.field_remesh(
+                sculpt,
+                props.target_faces,
+                use_symmetry=props.use_symmetry,
+                preserve_sharp=props.use_preserve_sharp,
+                n_field_iters=constants.GUIDE_FIELD_ITERATIONS,
+                guide_strokes=strokes,
+                guide_radius=props.guide_radius,
+            )
+            wm.progress_update(60)
+
+            # Replace any previous result object.
+            old = bpy.data.objects.get("MelioraRetopo_Result")
+            if old is not None:
+                old_mesh = old.data
+                bpy.data.objects.remove(old, do_unlink=True)
+                if old_mesh is not None and old_mesh.users == 0:
+                    bpy.data.meshes.remove(old_mesh)
+            retopo_obj = bpy.data.objects.new("MelioraRetopo_Result", mesh)
+            context.collection.objects.link(retopo_obj)
+
+            # --- Post-process: weld period-jump seams ---
+            bm = _bm2.new()
+            bm.from_mesh(retopo_obj.data)
+            bm.edges.ensure_lookup_table()
+            bm.verts.ensure_lookup_table()
+            interior_edges = [e for e in bm.edges if len(e.link_faces) == 2]
+            mean_edge = (
+                float(sum(e.calc_length() for e in interior_edges[:500])
+                      / max(len(interior_edges[:500]), 1))
+                if interior_edges else 0.05
+            )
+            boundary_verts = [v for v in bm.verts
+                              if any(len(e.link_faces) < 2 for e in v.link_edges)]
+            if boundary_verts:
+                _bm2.ops.remove_doubles(
+                    bm, verts=boundary_verts, dist=mean_edge * 0.4
+                )
+            bm.to_mesh(retopo_obj.data)
+            bm.free()
+            retopo_obj.data.update()
+
+            wm.progress_update(75)
+            n_bridged = _bridge_matching_boundary_loops(retopo_obj, mean_edge)
+            if n_bridged:
+                _log.info("Bridged %d boundary loop pair(s).", n_bridged)
+
+            # --- Exact loop snap: pull the nearest edge chain onto each stroke ---
+            n_snapped = 0
+            if strokes and props.snap_to_guides:
+                import numpy as _np
+
+                me = retopo_obj.data
+                nv, ne = len(me.vertices), len(me.edges)
+                if nv and ne:
+                    coords = _np.empty(nv * 3, dtype=_np.float64)
+                    me.vertices.foreach_get("co", coords)
+                    edge_arr = _np.empty(ne * 2, dtype=_np.int32)
+                    me.edges.foreach_get("vertices", edge_arr)
+                    edge_arr = edge_arr.reshape(-1, 2)
+
+                    snap_radius = mean_edge * constants.GUIDE_SNAP_EDGE_FACTOR
+                    v_new, snapped = guides_mod.snap_loops_to_strokes(
+                        coords.reshape(-1, 3), edge_arr, strokes, snap_radius
+                    )
+                    n_snapped = len(snapped)
+                    if n_snapped:
+                        v_new = guides_mod.relax_around(v_new, edge_arr, snapped)
+                        me.vertices.foreach_set("co", v_new.ravel())
+                        me.update()
+
+            wm.progress_update(80)
+
+            # --- Snap to the sculpt surface ---
+            sw = retopo_obj.modifiers.new("_MelioraGuideSnap", "SHRINKWRAP")
+            sw.target = sculpt
+            sw.wrap_method = "NEAREST_SURFACEPOINT"
+            sw.offset = 0.0
+            try:
+                apply_modifier(retopo_obj, sw.name)
+            except Exception:
+                retopo_obj.modifiers.remove(sw)
+
+            wm.progress_update(90)
+            if props.subdivisions > 0:
+                mod = retopo_obj.modifiers.new("MelioraSubdiv", "SUBSURF")
+                mod.levels = props.subdivisions
+                mod.render_levels = props.subdivisions
+                mod.subdivision_type = "CATMULL_CLARK"
+                try:
+                    apply_modifier(retopo_obj, mod.name)
+                except Exception:
+                    retopo_obj.modifiers.remove(mod)
+
+            # --- Metrics ---
+            bm_r = _bm2.new()
+            bm_r.from_mesh(retopo_obj.data)
+            open_edges = sum(1 for e in bm_r.edges if len(e.link_faces) < 2)
+            nm_verts = sum(1 for v in bm_r.verts if not v.is_manifold)
+            face_types = dict(_col.Counter(len(f.verts) for f in bm_r.faces))
+            bm_r.free()
+
+            bpy.ops.object.select_all(action="DESELECT")
+            retopo_obj.select_set(True)
+            context.view_layer.objects.active = retopo_obj
+
+            n_faces = len(retopo_obj.data.polygons)
+            level = "INFO" if open_edges == 0 else "WARNING"
+            snap_note = f", {n_snapped} verts snapped to guides" if n_snapped else ""
+            self.report(
+                {level},
+                f"Guided remesh: {n_faces} faces {face_types}, "
+                f"{len(strokes)} guides{snap_note}, {open_edges} open edges, {nm_verts} NM verts.",
+            )
+            wm.progress_update(100)
+            return {"FINISHED"}
+
+        except Exception as exc:
+            return _report_error(self, exc, "Guided remesh failed")
+        finally:
+            wm.progress_end()
+
+
+# ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
 
 
 _CLASSES = (
     MELIORA_OT_quadriflow_remesh,
+    MELIORA_OT_draw_guide,
+    MELIORA_OT_clear_guides,
+    MELIORA_OT_guided_remesh,
     MELIORA_OT_inject_semantic_patches,
     MELIORA_OT_bridge_open_loops,
     MELIORA_OT_analyze_mesh,
