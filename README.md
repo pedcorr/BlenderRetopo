@@ -10,7 +10,7 @@ draw strokes directly on the sculpt and the quad flow follows them.
 
 1. Pick the sculpt in the N-panel, switch to **QuadriFlow** mode.
 2. Click **Draw** under *Flow Guides*. LMB-drag sketches a stroke on the
-   surface (orbit freely with MMB while drawing); `Z`/`Backspace` removes
+   surface (orbit freely with MMB while drawing); `Backspace`/`X` removes
    the last stroke; `RMB`/`Esc` finishes.
 3. Press **Remesh (Guided)**.
 

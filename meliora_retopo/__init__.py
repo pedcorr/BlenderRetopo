@@ -18,7 +18,7 @@ class-body time; with deferred evaluation they're stringified and
 bl_info = {
     "name":        "Meliora Retopo",
     "author":      "Meliora Group",
-    "version":     (2, 1, 1),
+    "version":     (2, 1, 2),
     "blender":     (4, 0, 0),
     "location":    "View3D > N-Panel > Meliora Retopo",
     "description": "Hybrid semantic+field automatic retopology from sculpts.",

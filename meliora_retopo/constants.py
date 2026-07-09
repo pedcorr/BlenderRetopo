@@ -11,7 +11,7 @@ from __future__ import annotations
 # Addon identity
 # ---------------------------------------------------------------------------
 ADDON_NAME = "meliora_retopo"
-ADDON_VERSION = (2, 1, 1)
+ADDON_VERSION = (2, 1, 2)
 PIPELINE_DATA_KEY = "meliora_pipeline_data"
 
 # ---------------------------------------------------------------------------

@@ -1025,7 +1025,7 @@ class MELIORA_OT_draw_guide(Operator):
     """Sketch flow guide strokes on the sculpt surface.
 
     Modal operator: LMB-drag draws a stroke projected onto the sculpt,
-    Z/Backspace removes the last stroke, RMB/Esc/Enter finishes.
+    Backspace/X removes the last stroke, RMB/Esc/Enter finishes.
     Strokes constrain the orientation field during Remesh (Guided) so the
     output edge loops follow the sketch — the RetopoSketch workflow.
     """
@@ -1054,15 +1054,24 @@ class MELIORA_OT_draw_guide(Operator):
         self._drawing = False
         self._stroke: list = []
         self._last_px = (0.0, 0.0)
+        # Capture the invoking area/region: context.area follows the cursor
+        # during the modal and may become None or a non-VIEW_3D area, which
+        # would break header/redraw calls.
+        self._area = context.area
+        self._region = context.region
         rt = _get_runtime(context.scene)
         rt["guide_stroke_active"] = None
         context.window_manager.modal_handler_add(self)
         context.window.cursor_modal_set("PAINT_BRUSH")
-        context.area.header_text_set(
-            "Flow Guides — LMB drag: draw stroke · Z/Backspace: remove last · RMB/Esc: done"
+        self._area.header_text_set(
+            "Flow Guides — LMB drag: draw stroke · Backspace: remove last · RMB/Esc: done"
         )
-        context.area.tag_redraw()
+        self._redraw()
         return {"RUNNING_MODAL"}
+
+    def _redraw(self) -> None:
+        if self._area is not None:
+            self._area.tag_redraw()
 
     def _raycast(self, context, event):
         """World-space hit point of the mouse ray on the sculpt, or None."""
@@ -1100,8 +1109,9 @@ class MELIORA_OT_draw_guide(Operator):
     def _finish(self, context):
         self._commit_stroke(context)
         context.window.cursor_modal_restore()
-        context.area.header_text_set(None)
-        context.area.tag_redraw()
+        if self._area is not None:
+            self._area.header_text_set(None)
+        self._redraw()
         n = len(get_guide_strokes(context.scene))
         self.report({"INFO"}, f"{n} guide stroke(s).")
         return {"FINISHED"}
@@ -1113,9 +1123,14 @@ class MELIORA_OT_draw_guide(Operator):
         ):
             return {"PASS_THROUGH"}
 
+        # Undo/redo chords (Ctrl+Z on Windows/Linux, Cmd+Z on macOS) must
+        # reach Blender, not be swallowed as a stroke-removal keystroke.
+        if event.ctrl or event.oskey:
+            return {"PASS_THROUGH"}
+
         if event.type == "LEFTMOUSE":
             if event.value == "PRESS":
-                region = context.region
+                region = self._region if self._region is not None else context.region
                 if region is None or not (
                     0 <= event.mouse_region_x <= region.width
                     and 0 <= event.mouse_region_y <= region.height
@@ -1127,10 +1142,10 @@ class MELIORA_OT_draw_guide(Operator):
                     self._stroke = [pt]
                     self._last_px = (event.mouse_region_x, event.mouse_region_y)
                     _get_runtime(context.scene)["guide_stroke_active"] = self._stroke
-                    context.area.tag_redraw()
+                    self._redraw()
             elif event.value == "RELEASE" and self._drawing:
                 self._commit_stroke(context)
-                context.area.tag_redraw()
+                self._redraw()
             return {"RUNNING_MODAL"}
 
         if event.type == "MOUSEMOVE" and self._drawing:
@@ -1141,15 +1156,16 @@ class MELIORA_OT_draw_guide(Operator):
                 self._last_px = (event.mouse_region_x, event.mouse_region_y)
                 if pt is not None:
                     self._stroke.append(pt)
-                    context.area.tag_redraw()
+                    self._redraw()
             return {"RUNNING_MODAL"}
 
-        if event.type in {"Z", "BACK_SPACE"} and event.value == "PRESS":
+        # Remove the last committed stroke (bare Backspace/X, no modifiers).
+        if event.type in {"BACK_SPACE", "X"} and event.value == "PRESS":
             strokes = list(get_guide_strokes(context.scene))
             if strokes:
                 strokes.pop()
                 set_guide_strokes(context.scene, strokes)
-                context.area.tag_redraw()
+                self._redraw()
             return {"RUNNING_MODAL"}
 
         if event.type in {"RIGHTMOUSE", "ESC", "RET"}:
